@@ -1,0 +1,592 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.testing
+
+fun BytesToHexTest(bytes: List[U8]) -> String {
+	let hex = "0123456789abcdef"
+	var sb = StringBuilder.New()
+	for b in bytes {
+		let v = b as I64
+		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+		sb.AppendByte(hex.ByteAt(v & 15))
+	}
+	sb.Build()
+}
+
+fun RepeatByteTest(b: U8, count: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		out.Push(b)
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestBase64UrlRfc4648AndMalleability(t: ^testing.Test) {
+	// RFC 4648 §10 test vectors (unpadded Base64URL)
+	t.Equal(Base64UrlEncode(""), "")
+	t.Equal(Base64UrlEncode("f"), "Zg")
+	t.Equal(Base64UrlEncode("fo"), "Zm8")
+	t.Equal(Base64UrlEncode("foo"), "Zm9v")
+	t.Equal(Base64UrlEncode("foob"), "Zm9vYg")
+	t.Equal(Base64UrlEncode("fooba"), "Zm9vYmE")
+	t.Equal(Base64UrlEncode("foobar"), "Zm9vYmFy")
+
+	let inputs: List[String] = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+	for inp in inputs {
+		let enc = Base64UrlEncode(inp)
+		match Base64UrlDecode(enc) {
+			.Ok(dec) => t.Equal(dec, inp)
+			.Err(e) => t.Fail(e)
+		}
+	}
+
+	// Binary bytes exercising '-' (62 = 0b111110) and '_' (63 = 0b111111) plus embedded NUL
+	let bin: List[U8] = [0xfb as U8, 0xff as U8, 0xbf as U8, 0x00 as U8]
+	let binEnc = Base64UrlEncodeBytes(bin)
+	t.Equal(binEnc, "-_-_AA")
+	t.Assert(binEnc.Contains("-") && binEnc.Contains("_"), "expected URL-safe '-' and '_' alphabet characters")
+	t.Assert(!binEnc.Contains("+") && !binEnc.Contains("/") && !binEnc.Contains("="), "must omit '+', '/', and '='")
+	match Base64UrlDecodeBytes(binEnc) {
+		.Ok(decBin) => t.Assert(EqualBytes(decBin, bin), "binary Base64URL round-trip must match")
+		.Err(e) => t.Fail(e)
+	}
+
+	// Strict rejection of padding, standard base64 chars, whitespace, invalid mod-4 length, and non-zero trailing bits
+	if let .Ok(_) = Base64UrlDecode("Zg==") {
+		t.Fail("expected error on '=' padding in unpadded Base64URL")
+	}
+	if let .Ok(_) = Base64UrlDecode("ab+c") {
+		t.Fail("expected error on '+' character")
+	}
+	if let .Ok(_) = Base64UrlDecode("ab/c") {
+		t.Fail("expected error on '/' character")
+	}
+	if let .Ok(_) = Base64UrlDecode("Zm 9v") {
+		t.Fail("expected error on embedded whitespace")
+	}
+	if let .Ok(_) = Base64UrlDecode("A") {
+		t.Fail("expected error on invalid length mod 4 == 1")
+	}
+	if let .Ok(_) = Base64UrlDecode("Zm9vA") {
+		t.Fail("expected error on invalid length 5 (mod 4 == 1)")
+	}
+	// "Zg" encodes 'f' (0x66): 'Z'=25 (011001), 'g'=32 (100000). Changing 'g' to 'h'=33 (100001) sets non-zero trailing bit!
+	if let .Ok(_) = Base64UrlDecode("Zh") {
+		t.Fail("expected error on non-canonical trailing bits (rem == 2)")
+	}
+	// "Zm8" encodes "fo": '8'=60 (111100). Changing '8' to '9'=61 (111101) sets non-zero trailing bit!
+	if let .Ok(_) = Base64UrlDecode("Zm9") {
+		t.Fail("expected error on non-canonical trailing bits (rem == 3)")
+	}
+}
+
+@Test
+fun TestRfc7519AndRfc7515OfficialHs256Vectors(t: ^testing.Test) {
+	// 1. Official RFC 7519 §3.1 / RFC 7515 Appendix A.1 verbatim HS256 vector
+	let rfcKeyB64 = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+	let rfcKeyBytes = match Base64UrlDecodeBytes(rfcKeyB64) {
+		.Ok(k) => k
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	t.Equal(rfcKeyBytes.Len(), 64)
+
+	let rfcToken = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+
+	let validOpts = VerifyOptions{ allowedAlgs: [.HS256]; issuer: "joe"; nowUnixSec: 1300819379 }
+	match VerifyBytes(rfcToken, rfcKeyBytes, validOpts) {
+		.Ok(decoded) => {
+			t.Assert(decoded.header.alg.Equals(.HS256), "expected HS256 alg")
+			t.Equal(decoded.header.typ, "JWT")
+			t.Equal(decoded.claims.iss, "joe")
+			t.Equal(decoded.claims.exp, 1300819380)
+			t.Equal(decoded.claims.GetBoolOr("http://example.com/is_root", false), true)
+		}
+		.Err(e) => t.Fail("RFC 7519 §3.1 official vector failed verification: ${e}")
+	}
+
+	// At exact expiration timestamp (now == exp == 1300819380, leeway == 0), RFC 7519 §4.1.4 requires rejection
+	let expiredOpts = VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1300819380 }
+	if let .Ok(_) = VerifyBytes(rfcToken, rfcKeyBytes, expiredOpts) {
+		t.Fail("expected RFC 7519 vector to be expired at nowUnixSec == 1300819380")
+	}
+
+	// 2. Compact single-line RFC 7519 claims signed via SignBytes (`eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...`)
+	let compactClaims = Claims{ iss: "joe"; exp: 1300819380 }.WithBool("http://example.com/is_root", true)
+	let compactToken = SignBytes(.HS256, compactClaims, rfcKeyBytes)
+	t.Assert(compactToken.StartsWith("eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9."), "compact header must encode to eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9")
+	match VerifyBytes(compactToken, rfcKeyBytes, validOpts) {
+		.Ok(dec2) => {
+			t.Equal(dec2.claims.iss, "joe")
+			t.Equal(dec2.claims.exp, 1300819380)
+			t.Equal(dec2.claims.GetBoolOr("http://example.com/is_root", false), true)
+		}
+		.Err(e) => t.Fail("compact RFC 7519 token verification failed: ${e}")
+	}
+
+	// 3. Classic jwt.io HS256 interoperability vector (no exp claim, so VerifyHs256 succeeds at wall-clock time)
+	let jwtIoToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	match VerifyHs256(jwtIoToken, "your-256-bit-secret") {
+		.Ok(c) => {
+			t.Equal(c.sub, "1234567890")
+			t.Equal(c.iat, 1516239022)
+			t.Equal(c.GetStrOr("name", ""), "John Doe")
+		}
+		.Err(e) => t.Fail("jwt.io HS256 vector failed: ${e}")
+	}
+}
+
+@Test
+fun TestHs384Hs512RoundTripsAndHmacVectors(t: ^testing.Test) {
+	// Verify internal RFC 4231 Test Case 2 & Test Case 6 (131-byte key > 128-byte SHA-512 block)
+	let jefe = StringToBytes("Jefe")
+	let msg2 = StringToBytes("what do ya want for nothing?")
+	t.Equal(BytesToHexTest(HmacBytes(.HS256, jefe, msg2)), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+	t.Equal(BytesToHexTest(HmacBytes(.HS384, jefe, msg2)), "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649")
+	t.Equal(BytesToHexTest(HmacBytes(.HS512, jefe, msg2)), "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")
+
+	let k131 = RepeatByteTest(0xaa as U8, 131)
+	let msg6 = StringToBytes("Test Using Larger Than Block-Size Key - Hash Key First")
+	t.Equal(BytesToHexTest(HmacBytes(.HS256, k131, msg6)), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+	t.Equal(BytesToHexTest(HmacBytes(.HS384, k131, msg6)), "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952")
+	t.Equal(BytesToHexTest(HmacBytes(.HS512, k131, msg6)), "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598")
+
+	// HS384 round-trip with 80-byte key (between SHA-256 64B block and SHA-384 128B block) + kid inspection
+	let key80 = RepeatByteTest(0x5a as U8, 80)
+	let claims384 = Claims{
+		iss: "lin-auth"
+		sub: "svc-payments"
+		aud: ["ledger", "audit"]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+		jti: "jti-384-01"
+	}.WithStr("scope", "write:transfers")
+
+	let tok384 = SignWithHeader(Header.WithKid(.HS384, "key-2026-hs384"), claims384, key80)
+
+	// Unverified kid inspection before key lookup
+	let unverified = match DecodeUnverified(tok384) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(unverified.header.kid, "key-2026-hs384")
+	t.Assert(unverified.header.alg.Equals(.HS384), "expected HS384 in DecodeUnverified")
+	t.Equal(unverified.signature.Len(), 48)
+
+	let opts384 = VerifyOptions{
+		allowedAlgs: [.HS384]
+		issuer: "lin-auth"
+		subject: "svc-payments"
+		audience: "audit"
+		nowUnixSec: 1950000000
+	}
+	match VerifyBytes(tok384, key80, opts384) {
+		.Ok(ver384) => {
+			t.Equal(ver384.header.kid, "key-2026-hs384")
+			t.Equal(ver384.claims.jti, "jti-384-01")
+			t.Equal(ver384.claims.GetStrOr("scope", ""), "write:transfers")
+		}
+		.Err(e) => t.Fail("HS384 verification failed: ${e}")
+	}
+
+	// HS512 round-trip with long secret string (> 128 bytes)
+	let longSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-extra-entropy"
+	let claims512 = Claims{ iss: "cluster-ca"; sub: "node-42"; exp: 2100000000 }.WithInt("tier", 3)
+	let tok512 = Sign(.HS512, claims512, longSecret)
+	let opts512 = VerifyOptions{
+		allowedAlgs: [.HS384, .HS512]
+		issuer: "cluster-ca"
+		nowUnixSec: 2050000000
+	}
+	match Verify(tok512, longSecret, opts512) {
+		.Ok(ver512) => {
+			t.Assert(ver512.header.alg.Equals(.HS512), "expected HS512")
+			t.Equal(ver512.signature.Len(), 64)
+			t.Equal(ver512.claims.sub, "node-42")
+			t.Equal(ver512.claims.GetIntOr("tier", 0), 3)
+		}
+		.Err(e) => t.Fail("HS512 verification failed: ${e}")
+	}
+}
+
+@Test
+fun TestAlgorithmConfusionAndNoneRejection(t: ^testing.Test) {
+	let secret = "shared-hmac-secret-key"
+	let payloadB64 = Base64UrlEncode("{\"sub\":\"admin\",\"exp\":2000000000}")
+	let optsAll = VerifyOptions{ allowedAlgs: [.HS256, .HS384, .HS512]; nowUnixSec: 1900000000 }
+
+	// 1. Classic "alg": "none" / "NONE" / "None" unsigned tokens
+	let noneHeaders: List[String] = ["{\"alg\":\"none\",\"typ\":\"JWT\"}", "{\"alg\":\"NONE\",\"typ\":\"JWT\"}", "{\"alg\":\"None\",\"typ\":\"JWT\"}"]
+	for nh in noneHeaders {
+		let hB64 = Base64UrlEncode(nh)
+		let unsignedTok = "${hB64}.${payloadB64}."
+		if let .Ok(_) = Verify(unsignedTok, secret, optsAll) {
+			t.Fail("Verify must reject alg=none unsigned token: ${nh}")
+		}
+		if let .Ok(_) = Verify(unsignedTok, "", optsAll) {
+			t.Fail("Verify must reject alg=none token even with empty secret: ${nh}")
+		}
+		if let .Ok(_) = DecodeUnverified(unsignedTok) {
+			t.Fail("DecodeUnverified must reject alg=none header: ${nh}")
+		}
+
+		// Even if an attacker computes an actual HMAC-SHA256 tag over an alg=none header!
+		let forgedInput = "${hB64}.${payloadB64}"
+		let forgedSig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes(forgedInput)))
+		let signedNoneTok = "${forgedInput}.${forgedSig}"
+		if let .Ok(_) = Verify(signedNoneTok, secret, optsAll) {
+			t.Fail("Verify must reject alg=none even with forged HMAC signature")
+		}
+	}
+
+	// 2. Unsupported algorithms (e.g. RS256 -> HS256 public-key confusion attempt) and missing/non-string alg
+	let badHeaders: List[String] = ["{\"alg\":\"RS256\",\"typ\":\"JWT\"}", "{\"alg\":\"ES256\",\"typ\":\"JWT\"}", "{\"alg\":\"hs256\",\"typ\":\"JWT\"}", "{\"typ\":\"JWT\"}", "{\"alg\":256,\"typ\":\"JWT\"}", "{\"alg\":\"HS256\",\"alg\":\"none\"}", "{\"alg\":\"HS256\",\"crit\":[\"exp\"]}"]
+	for bh in badHeaders {
+		let hB64 = Base64UrlEncode(bh)
+		let signingInput = "${hB64}.${payloadB64}"
+		let sig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes(signingInput)))
+		if let .Ok(_) = Verify("${signingInput}.${sig}", secret, optsAll) {
+			t.Fail("expected rejection for bad header: ${bh}")
+		}
+	}
+
+	// 3. Algorithm downgrade / mismatch against allowedAlgs
+	let hs384Tok = Sign(.HS384, Claims{ sub: "alice"; exp: 2000000000 }, secret)
+	let onlyHs256 = VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }
+	if let .Ok(_) = Verify(hs384Tok, secret, onlyHs256) {
+		t.Fail("HS384 token must be rejected when allowedAlgs only permits HS256")
+	}
+	if let .Ok(_) = VerifyHs256(hs384Tok, secret) {
+		t.Fail("VerifyHs256 must reject HS384 token")
+	}
+
+	// 4. Empty allowedAlgs must be rejected (never default to allow-all)
+	let hs256Tok = Sign(.HS256, Claims{ sub: "alice"; exp: 2000000000 }, secret)
+	if let .Ok(_) = Verify(hs256Tok, secret, VerifyOptions{ allowedAlgs: []; nowUnixSec: 1900000000 }) {
+		t.Fail("empty allowedAlgs must be rejected")
+	}
+}
+
+@Test
+fun TestTamperedPayloadAndSignatureBitFlipRejection(t: ^testing.Test) {
+	let secret = "constant-time-mac-secret"
+	let claims = Claims{ iss: "lin-api"; sub: "user-100"; exp: 2000000000 }.WithStr("role", "reader")
+	let opts = VerifyOptions{ allowedAlgs: [.HS256, .HS384, .HS512]; nowUnixSec: 1900000000 }
+
+	let algs: List[Alg] = [.HS256, .HS384, .HS512]
+	for alg in algs {
+		let tok = Sign(alg, claims, secret)
+		let dec = match Verify(tok, secret, opts) {
+			.Ok(d) => d
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+
+		// Locate the two dots
+		var dot1: I64 = -1
+		var dot2: I64 = -1
+		var idx: I64 = 0
+		for idx < tok.Len() {
+			if tok.ByteAt(idx) == b'.' {
+				if dot1 < 0 {
+					dot1 = idx
+				} else {
+					dot2 = idx
+				}
+			}
+			idx += 1
+		}
+		let hPart = tok.Slice(0, dot1)
+		let pPart = tok.Slice(dot1 + 1, dot2)
+		let sPart = tok.Slice(dot2 + 1, tok.Len())
+
+		// 1-bit flip in first, middle, and final byte of decoded signature
+		let positions: List[I64] = [0, dec.signature.Len() / 2, dec.signature.Len() - 1]
+		for pos in positions {
+			let flipped: List[U8] = []
+			for b in dec.signature {
+				flipped.Push(b)
+			}
+			flipped.Set(pos, flipped[pos] ^ 1 as U8)
+			let badTok = "${hPart}.${pPart}.${Base64UrlEncodeBytes(flipped)}"
+			if let .Ok(_) = Verify(badTok, secret, opts) {
+				t.Fail("1-bit flip at signature byte ${pos} for ${alg.ToString()} must fail")
+			}
+		}
+
+		// Truncated signature (missing 1 byte)
+		let truncated: List[U8] = []
+		var ti: I64 = 0
+		for ti < dec.signature.Len() - 1 {
+			truncated.Push(dec.signature[ti])
+			ti += 1
+		}
+		if let .Ok(_) = Verify("${hPart}.${pPart}.${Base64UrlEncodeBytes(truncated)}", secret, opts) {
+			t.Fail("truncated signature must fail")
+		}
+
+		// Tampered payload keeping original signature
+		let evilPayload = Base64UrlEncode("{\"iss\":\"lin-api\",\"sub\":\"user-100\",\"exp\":2000000000,\"role\":\"admin\"}")
+		if let .Ok(_) = Verify("${hPart}.${evilPayload}.${sPart}", secret, opts) {
+			t.Fail("tampered payload must fail signature check")
+		}
+
+		// 1-bit flip inside raw payload JSON byte keeping original signature
+		let pBytes = StringToBytes(dec.rawPayload)
+		pBytes.Set(pBytes.Len() - 3, pBytes[pBytes.Len() - 3] ^ 1 as U8)
+		if let .Ok(_) = Verify("${hPart}.${Base64UrlEncodeBytes(pBytes)}.${sPart}", secret, opts) {
+			t.Fail("1-bit payload flip must fail signature check")
+		}
+
+		// Wrong secret
+		if let .Ok(_) = Verify(tok, "constant-time-mac-secreu", opts) {
+			t.Fail("1-bit secret key mismatch must fail")
+		}
+	}
+
+	// Malformed compact token segment counts
+	let malformed: List[String] = ["", "abc", "a.b", "a.b.c.d", ".b.c", "a..c", "a.b."]
+	for m in malformed {
+		if let .Ok(_) = Verify(m, secret, opts) {
+			t.Fail("malformed compact JWT '${m}' must fail Verify")
+		}
+	}
+
+	// Signature Base64URL malleability attack: flip unused trailing bit of 43-char HS256 signature ('k'=36 -> 'l'=37)
+	let rfcKeyBytes = match Base64UrlDecodeBytes("AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow") {
+		.Ok(k) => k
+		.Err(_) => return
+	}
+	let malleatedRfcTok = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXl"
+	if let .Ok(_) = VerifyBytes(malleatedRfcTok, rfcKeyBytes, VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }) {
+		t.Fail("non-canonical trailing bit in 43-char HS256 signature must be rejected")
+	}
+}
+
+@Test
+fun TestTimeValidationExpNbfLeewayAndWallClock(t: ^testing.Test) {
+	let secret = "clock-skew-secret"
+	let claims = Claims{
+		sub: "time-user"
+		nbf: 1000
+		exp: 2000
+		iat: 1000
+	}
+	let tok = Sign(.HS256, claims, secret)
+
+	// Without leeway: valid window is [1000, 1999]
+	if let .Ok(_) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 999 }) {
+		t.Fail("expected nbf failure at 999 with leeway=0")
+	}
+	if let .Err(e) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1000 }) {
+		t.Fail("expected nbf boundary 1000 to pass: ${e}")
+	}
+	if let .Err(e) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1999 }) {
+		t.Fail("expected exp-1 (1999) to pass: ${e}")
+	}
+	if let .Ok(_) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 2000 }) {
+		t.Fail("expected exp failure at exact 2000 with leeway=0")
+	}
+
+	// With leewaySec = 30: valid window expands to [970, 2029]
+	if let .Ok(_) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; leewaySec: 30; nowUnixSec: 969 }) {
+		t.Fail("expected nbf failure at 969 with leeway=30")
+	}
+	if let .Err(e) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; leewaySec: 30; nowUnixSec: 970 }) {
+		t.Fail("expected nbf with leeway=30 to pass at 970: ${e}")
+	}
+	if let .Err(e) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; leewaySec: 30; nowUnixSec: 2029 }) {
+		t.Fail("expected exp with leeway=30 to pass at 2029: ${e}")
+	}
+	if let .Ok(_) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; leewaySec: 30; nowUnixSec: 2030 }) {
+		t.Fail("expected exp failure at 2030 with leeway=30")
+	}
+
+	// Negative leeway must be rejected
+	if let .Ok(_) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; leewaySec: -5; nowUnixSec: 1500 }) {
+		t.Fail("negative leewaySec must be rejected")
+	}
+
+	// validateTime: false bypasses exp & nbf checks when explicitly disabled
+	if let .Err(e) = Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 999999; validateTime: false }) {
+		t.Fail("validateTime=false should allow expired token inspection after MAC auth: ${e}")
+	}
+
+	// Explicit "exp": 0 in raw JSON payload MUST still be enforced as expired (not treated as unset!)
+	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
+	let pZeroExp = Base64UrlEncode("{\"sub\":\"zero\",\"exp\":0}")
+	let sigZero = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${pZeroExp}")))
+	if let .Ok(_) = Verify("${hB64}.${pZeroExp}.${sigZero}", secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1700000000 }) {
+		t.Fail("explicit exp=0 in JSON payload must be treated as expired")
+	}
+
+	// Real wall-clock NowUnixSec() check via VerifyHs256
+	let now = NowUnixSec()
+	t.Assert(now >= 1700000000, "NowUnixSec() must return real wall-clock Unix epoch seconds")
+	let liveTok = Sign(.HS256, Claims{ sub: "live"; exp: now + 3600; nbf: now - 60 }, secret)
+	match VerifyHs256(liveTok, secret) {
+		.Ok(c) => t.Equal(c.sub, "live")
+		.Err(e) => t.Fail("live token failed VerifyHs256: ${e}")
+	}
+	let deadTok = Sign(.HS256, Claims{ sub: "dead"; exp: now - 10 }, secret)
+	if let .Ok(_) = VerifyHs256(deadTok, secret) {
+		t.Fail("wall-clock expired token must fail VerifyHs256")
+	}
+}
+
+@Test
+fun TestAudienceStringVsArrayAndIdentityClaims(t: ^testing.Test) {
+	let secret = "aud-secret"
+	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
+
+	// 1. Incoming JSON with single string "aud": "api-v1"
+	let singleAudPayload = Base64UrlEncode("{\"iss\":\"idp\",\"sub\":\"u42\",\"aud\":\"api-v1\",\"exp\":2000000000}")
+	let singleSig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${singleAudPayload}")))
+	let singleTok = "${hB64}.${singleAudPayload}.${singleSig}"
+
+	match Verify(singleTok, secret, VerifyOptions{
+		allowedAlgs: [.HS256]
+		issuer: "idp"
+		subject: "u42"
+		audience: "api-v1"
+		nowUnixSec: 1900000000
+	}) {
+		.Ok(d) => {
+			t.Equal(d.claims.aud.Len(), 1)
+			t.Equal(d.claims.aud[0], "api-v1")
+		}
+		.Err(e) => t.Fail("single-string aud failed: ${e}")
+	}
+
+	if let .Ok(_) = Verify(singleTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; audience: "api-v2"; nowUnixSec: 1900000000 }) {
+		t.Fail("mismatched single audience must fail")
+	}
+	if let .Ok(_) = Verify(singleTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; issuer: "wrong-idp"; nowUnixSec: 1900000000 }) {
+		t.Fail("mismatched issuer must fail")
+	}
+	if let .Ok(_) = Verify(singleTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; subject: "wrong-sub"; nowUnixSec: 1900000000 }) {
+		t.Fail("mismatched subject must fail")
+	}
+
+	// 2. Incoming JSON with array "aud": ["web", "ios", "cli"]
+	let multiClaims = Claims{
+		iss: "idp"
+		sub: "u42"
+		aud: ["web", "ios", "cli"]
+		exp: 2000000000
+	}
+	let multiTok = Sign(.HS256, multiClaims, secret)
+	for expectedAud in ["web", "ios", "cli"] {
+		if let .Err(e) = Verify(multiTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; audience: expectedAud; nowUnixSec: 1900000000 }) {
+			t.Fail("array aud should match '${expectedAud}': ${e}")
+		}
+	}
+	if let .Ok(_) = Verify(multiTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; audience: "android"; nowUnixSec: 1900000000 }) {
+		t.Fail("array aud must reject missing audience 'android'")
+	}
+
+	// 3. Token without 'aud' claim must fail when opts.audience is specified
+	let noAudTok = Sign(.HS256, Claims{ sub: "u42"; exp: 2000000000 }, secret)
+	if let .Ok(_) = Verify(noAudTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; audience: "web"; nowUnixSec: 1900000000 }) {
+		t.Fail("token without aud must fail when audience option is set")
+	}
+}
+
+@Test
+fun TestCustomClaimsAndStrictJsonEdgeCases(t: ^testing.Test) {
+	let secret = "custom-claims-key"
+
+	// Immutable fluent With* builders must not alias maps across branched claims
+	let base = Claims{ iss: "lin"; exp: 2000000000 }
+	let userClaims = base.WithStr("role", "member").WithInt("quota", 10).WithBool("mfa", false)
+	let adminClaims = base.WithStr("role", "admin").WithInt("quota", 9999).WithBool("mfa", true)
+	t.Equal(userClaims.GetStrOr("role", ""), "member")
+	t.Equal(adminClaims.GetStrOr("role", ""), "admin")
+	t.Assert(!base.HasClaim("role"), "base claims must remain unmodified")
+
+	// Mutable Set* setters + nested JSON + control/escape characters
+	var mutClaims = Claims.New()
+	mutClaims.sub = "dev-7"
+	mutClaims.exp = 2000000000
+	mutClaims.SetStr("note", "line1\nline2\t\"quoted\"\\slash\x07")
+	mutClaims.SetInt("neg", -42)
+	mutClaims.SetBool("active", true)
+	let perms: List[^json.JsonValue] = [box json.JsonValue.Str("read"), box json.JsonValue.Str("deploy")]
+	mutClaims.SetJson("perms", json.JsonValue.Arr(perms))
+
+	let tok = Sign(.HS256, mutClaims, secret)
+	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
+		.Ok(dec) => {
+			t.Equal(dec.claims.GetStrOr("note", ""), "line1\nline2\t\"quoted\"\\slash\x07")
+			t.Equal(dec.claims.GetIntOr("neg", 0), -42)
+			t.Equal(dec.claims.GetBoolOr("active", false), true)
+			if let .Some(v) = dec.claims.GetJson("perms") {
+				match v {
+					.Arr(arr) => t.Equal(arr.Len(), 2)
+					_ => t.Fail("expected JSON array for 'perms'")
+				}
+			} else {
+				t.Fail("missing 'perms' claim")
+			}
+		}
+		.Err(e) => t.Fail("custom claims round-trip failed: ${e}")
+	}
+
+	// Unicode \uXXXX and UTF-16 surrogate pair (\uD83D\uDE80 -> 🚀) in incoming payload
+	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
+	let uniPayload = Base64UrlEncode("{\"sub\":\"u1\",\"name\":\"Lin \\uD83D\\uDE80\",\"url\":\"https:\\/\\/lin.dev\"}")
+	let uniSig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${uniPayload}")))
+	match Verify("${hB64}.${uniPayload}.${uniSig}", secret, VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }) {
+		.Ok(d) => {
+			t.Equal(d.claims.GetStrOr("name", ""), "Lin 🚀")
+			t.Equal(d.claims.GetStrOr("url", ""), "https://lin.dev")
+		}
+		.Err(e) => t.Fail("unicode escape decoding failed: ${e}")
+	}
+
+	// Strict JSON rejection of malformed payloads, duplicate keys, overflow, and wrong claim types
+	let invalidPayloads: List[String] = ["{bad", "{\"sub\":\"a\"} trailing", "[\"not-an-object\"]", "{\"sub\":\"user\",\"sub\":\"admin\"}", "{\"exp\":\"never\"}", "{\"exp\":99999999999999999999999999}", "{\"aud\":123}", "{\"aud\":[\"ok\",456]}"]
+	for badP in invalidPayloads {
+		let pB64 = Base64UrlEncode(badP)
+		let sig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${pB64}")))
+		if let .Ok(_) = Verify("${hB64}.${pB64}.${sig}", secret, VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }) {
+			t.Fail("malformed/invalid payload should be rejected: ${badP}")
+		}
+	}
+}
+
+@Test
+fun TestExtractBearerOAuth2(t: ^testing.Test) {
+	match ExtractBearer("Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig") {
+		.Ok(tok) => t.Equal(tok, "eyJhbGciOiJIUzI1NiJ9.e30.sig")
+		.Err(e) => t.Fail(e)
+	}
+	match ExtractBearer("  bearer\t\tmy-opaque-oauth2-token_123  ") {
+		.Ok(tok) => t.Equal(tok, "my-opaque-oauth2-token_123")
+		.Err(e) => t.Fail(e)
+	}
+	match ExtractBearer("BEARER abc.def.ghi") {
+		.Ok(tok) => t.Equal(tok, "abc.def.ghi")
+		.Err(e) => t.Fail(e)
+	}
+
+	let invalidHeaders: List[String] = ["", "   ", "Basic dXNlcjpwYXNz", "Bearer", "Bearer    ", "BearerNoSpaceToken", "Bearer tok1 tok2", "Bearer tok\r\nX-Injected: 1", "Token abc.def.ghi"]
+	for h in invalidHeaders {
+		if let .Ok(v) = ExtractBearer(h) {
+			t.Fail("expected ExtractBearer('${h}') to fail, got '${v}'")
+		}
+	}
+}
