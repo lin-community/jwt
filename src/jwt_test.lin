@@ -798,9 +798,9 @@ fun TestFuzzyTamperRejection(t: ^testing.Test) {
 
 @Test
 fun TestSigningInputPrefixMatchesOneShotHmac(t: ^testing.Test) {
-	// Regression for the local HmacStringPrefix path: signing/verifying via the
-	// prefix helper must match one-shot hmac.HmacSha*Bytes across all algorithms
-	// and key/message sizes spanning 64/128-byte HMAC block boundaries.
+	// Regression for the streaming hmac.HmacHasher signing/verification path:
+	// signing-input and prefix MACs must match one-shot hmac.Hmac across all
+	// algorithms and key/message sizes spanning 64/128-byte HMAC block boundaries.
 	let algs: List[Alg] = [.HS256, .HS384, .HS512]
 	let keyLens: List[I64] = [0, 16, 55, 56, 63, 64, 65, 128, 129, 131]
 	let claims = Claims{

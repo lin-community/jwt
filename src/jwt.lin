@@ -8,9 +8,6 @@ import std.time
 const BASE64URL_ALPHABET: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const MAX_JSON_DEPTH: I64 = 64
 const I64_MAX_VAL: I64 = 9223372036854775807
-// RFC 2104 §2 inner/outer HMAC padding bytes
-const HMAC_IPAD_BYTE: U8 = 0x36 as U8
-const HMAC_OPAD_BYTE: U8 = 0x5c as U8
 
 /// Returns the current system wall-clock Unix epoch timestamp in seconds (UTC).
 pub fun NowUnixSec() -> I64 {
@@ -192,14 +189,6 @@ def Alg {
 			.HS512 => 64
 		}
 	}
-
-	fun BlockSize(self) -> I64 {
-		match self {
-			.HS256 => 64
-			.HS384 => 128
-			.HS512 => 128
-		}
-	}
 }
 
 def Alg: Eq {
@@ -221,68 +210,17 @@ def Alg: ToString {
 
 // --- RFC 2104 HMAC via lin-community/hmac ---
 
+fun ToHmacAlg(alg: Alg) -> hmac.HmacAlg {
+	match alg {
+		.HS256 => .Sha256
+		.HS384 => .Sha384
+		.HS512 => .Sha512
+	}
+}
+
 /// Computes the byte-safe RFC 2104 HMAC digest for `alg` over `msg` using `key`.
 pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8] {
-	match alg {
-		.HS256 => hmac.HmacSha256Bytes(key, msg)
-		.HS384 => hmac.HmacSha384Bytes(key, msg)
-		.HS512 => hmac.HmacSha512Bytes(key, msg)
-	}
-}
-
-fun HashBytesForAlg(alg: Alg, data: List[U8]) -> List[U8] {
-	match alg {
-		.HS256 => hmac.Sha256Bytes(data)
-		.HS384 => hmac.Sha384Bytes(data)
-		.HS512 => hmac.Sha512Bytes(data)
-	}
-}
-
-// Computes the HMAC tag over `msg[0..end]` without first copying the signing
-// input into a separate `List[U8]`; only the inner hash buffer is materialized.
-//
-// BLOCKED ON HMAC RELEASE (JW-1): registry `lin-community/hmac` 0.1.0 (rev 92932cb)
-// exposes only one-shot HmacSha*Bytes and no streaming HmacHasher / precomputed
-// ipad/opad state. The optimized HmacHasher lives in unpublished local hmac HEAD
-// (rev 4b74fc8), so this local ipad/opad prefix helper remains until that release
-// is published; path dependencies are not used.
-fun HmacStringPrefix(alg: Alg, key: List[U8], msg: String, end: I64) -> List[U8] {
-	let blockSize = alg.BlockSize()
-	let kPrime: List[U8] = []
-	if key.Len() > blockSize {
-		for b in HashBytesForAlg(alg, key) {
-			kPrime.Push(b)
-		}
-	} else {
-		for b in key {
-			kPrime.Push(b)
-		}
-	}
-	for kPrime.Len() < blockSize {
-		kPrime.Push(0 as U8)
-	}
-	let inner: List[U8] = []
-	var i: I64 = 0
-	for i < blockSize {
-		inner.Push(kPrime[i] ^ HMAC_IPAD_BYTE)
-		i += 1
-	}
-	i = 0
-	for i < end {
-		inner.Push(msg.ByteAt(i))
-		i += 1
-	}
-	let innerHash = HashBytesForAlg(alg, inner)
-	let outer: List[U8] = []
-	i = 0
-	for i < blockSize {
-		outer.Push(kPrime[i] ^ HMAC_OPAD_BYTE)
-		i += 1
-	}
-	for b in innerHash {
-		outer.Push(b)
-	}
-	HashBytesForAlg(alg, outer)
+	hmac.Hmac(ToHmacAlg(alg), key, msg)
 }
 
 // --- Strict RFC 8259 JSON Parser & Serializer for std.json.JsonValue ---
@@ -1254,7 +1192,9 @@ pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) ->
 	let headerB64 = Base64UrlEncode(SerializeHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
 	let signingInput = "${headerB64}.${payloadB64}"
-	let mac = HmacStringPrefix(header.alg, secretBytes, signingInput, signingInput.Len())
+	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
+	hasher.UpdateString(signingInput)
+	let mac = hasher.Finalize()
 	let sigB64 = Base64UrlEncodeBytes(mac)
 	"${signingInput}.${sigB64}"
 }
@@ -1316,7 +1256,9 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	}
 
 	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
-	let expectedMac = HmacStringPrefix(header.alg, secretBytes, token, parts.signingInputEnd)
+	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
+	hasher.UpdateString(token.Slice(0, parts.signingInputEnd))
+	let expectedMac = hasher.Finalize()
 	if !EqualBytes(sigBytes, expectedMac) {
 		return .Err("jwt: signature verification failed")
 	}

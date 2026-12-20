@@ -4,8 +4,8 @@ version = 1
 [[package]]
 name = "hmac"
 git = "https://github.com/lin-community/hmac.git"
-requested = "version:0.1.0"
-rev = "92932cb987cfc8055404da502b402678f18fae47"
+requested = "version:0.1.1"
+rev = "2c4076b658a906985712222554c861547c5a657a"
 pkg = "lin-community/hmac"
-version = "0.1.0"
+version = "0.1.1"
 registry = "https://linlang-dev.github.io/packages"
