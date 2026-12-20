@@ -1,0 +1,96 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchBytesTest(n: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < n {
+		out.Push((i * 31 + 7 & 0xFF) as U8)
+		i += 1
+	}
+	out
+}
+
+fun BenchClaimsTest() -> Claims {
+	Claims{
+		iss: "https://auth.example.com"
+		sub: "user-42"
+		aud: ["billing-api", "dashboard"]
+		iat: 1900000000
+		nbf: 1900000000
+		exp: 2000000000
+		jti: "bench-token-001"
+	}.WithStr("role", "admin").WithInt("org_id", 7).WithBool("mfa", true)
+}
+
+@Bench
+fun BenchSignHs256(b: ^testing.Bench) {
+	let claims = BenchClaimsTest()
+	let secret = "bench-secret-key-256-bit-material"
+	b.Iter(() => { b.Keep(Sign(.HS256, claims, secret)) })
+}
+
+@Bench
+fun BenchSignHs512(b: ^testing.Bench) {
+	let claims = BenchClaimsTest()
+	let secret = "bench-secret-key-512-bit-material-for-hmac-sha512-0123456789abcdef0123456789abcdef"
+	b.Iter(() => { b.Keep(Sign(.HS512, claims, secret)) })
+}
+
+@Bench
+fun BenchVerifyHs256(b: ^testing.Bench) {
+	let claims = BenchClaimsTest()
+	let secret = "bench-secret-key-256-bit-material"
+	let token = Sign(.HS256, claims, secret)
+	let opts = VerifyOptions{
+		allowedAlgs: [.HS256]
+		issuer: "https://auth.example.com"
+		audience: "dashboard"
+		nowUnixSec: 1900000000
+	}
+	b.Iter(() => { b.Keep(Verify(token, secret, opts)) })
+}
+
+@Bench
+fun BenchVerifyHs512(b: ^testing.Bench) {
+	let claims = BenchClaimsTest()
+	let secret = "bench-secret-key-512-bit-material-for-hmac-sha512-0123456789abcdef0123456789abcdef"
+	let token = Sign(.HS512, claims, secret)
+	let opts = VerifyOptions{
+		allowedAlgs: [.HS512]
+		issuer: "https://auth.example.com"
+		audience: "dashboard"
+		nowUnixSec: 1900000000
+	}
+	b.Iter(() => { b.Keep(Verify(token, secret, opts)) })
+}
+
+@Bench
+fun BenchClaimsBuilder50(b: ^testing.Bench) {
+	b.Iter(() => {
+		var builder = ClaimsBuilder.New()
+		builder.SetSub("bench-user")
+		builder.SetExp(2000000000)
+		var i: I64 = 0
+		for i < 50 {
+			builder.SetInt("c${i}", i)
+			i += 1
+		}
+		b.Keep(builder.Build())
+	})
+}
+
+@Bench
+fun BenchBase64UrlEncode1KB(b: ^testing.Bench) {
+	let data = BenchBytesTest(1024)
+	b.SetBytes(1024)
+	b.Iter(() => { b.Keep(Base64UrlEncodeBytes(data)) })
+}
+
+@Bench
+fun BenchBase64UrlDecode1KB(b: ^testing.Bench) {
+	let encoded = Base64UrlEncodeBytes(BenchBytesTest(1024))
+	b.SetBytes(1024)
+	b.Iter(() => { b.Keep(Base64UrlDecodeBytes(encoded)) })
+}

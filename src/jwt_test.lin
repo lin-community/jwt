@@ -590,3 +590,208 @@ fun TestExtractBearerOAuth2(t: ^testing.Test) {
 		}
 	}
 }
+
+fun SignRawPayloadTest(secret: String, payloadJson: String) -> String {
+	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
+	let pB64 = Base64UrlEncode(payloadJson)
+	let sig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${pB64}")))
+	"${hB64}.${pB64}.${sig}"
+}
+
+fun NestedPayloadTest(levels: I64) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("{\"sub\":\"deep\",\"exp\":2000000000,\"n\":")
+	var i: I64 = 0
+	for i < levels {
+		sb.Append("[")
+		i += 1
+	}
+	sb.Append("0")
+	i = 0
+	for i < levels {
+		sb.Append("]")
+		i += 1
+	}
+	sb.Append("}")
+	sb.Build()
+}
+
+@Test
+fun TestStrictJsonNestingDepthAndNumericForms(t: ^testing.Test) {
+	let secret = "strict-json-secret"
+	let opts = VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }
+
+	// Nesting exactly at MAX_JSON_DEPTH is accepted; one level deeper is rejected.
+	let okDeep = SignRawPayloadTest(secret, NestedPayloadTest(64))
+	match Verify(okDeep, secret, opts) {
+		.Ok(d) => t.Equal(d.claims.sub, "deep")
+		.Err(e) => t.Fail("depth 64 payload should parse: ${e}")
+	}
+	let tooDeep = SignRawPayloadTest(secret, NestedPayloadTest(65))
+	if let .Ok(_) = Verify(tooDeep, secret, opts) {
+		t.Fail("depth 65 payload must exceed MAX_JSON_DEPTH and fail")
+	}
+
+	// Fractional and exponential JSON numbers are rejected for all claims.
+	let badNumbers: List[String] = ["{\"sub\":\"a\",\"exp\":1.5}", "{\"sub\":\"a\",\"exp\":1.0}", "{\"sub\":\"a\",\"nbf\":1e3}", "{\"sub\":\"a\",\"iat\":2E2}", "{\"sub\":\"a\",\"v\":0.5}", "{\"sub\":\"a\",\"v\":1e-3}", "{\"sub\":\"a\",\"exp\":01}", "{\"sub\":\"a\",\"exp\":-01}", "{\"sub\":\"a\",\"exp\":1.}", "{\"sub\":\"a\",\"exp\":1e}"]
+	for payload in badNumbers {
+		let tok = SignRawPayloadTest(secret, payload)
+		if let .Ok(_) = Verify(tok, secret, opts) {
+			t.Fail("malformed numeric payload must be rejected: ${payload}")
+		}
+	}
+
+	// Exact I64 bounds are preserved; one past the max overflows.
+	let minPayload = "{\"sub\":\"edge\",\"exp\":2000000000,\"min\":-9223372036854775808,\"max\":9223372036854775807}"
+	match Verify(SignRawPayloadTest(secret, minPayload), secret, opts) {
+		.Ok(d) => {
+			t.Equal(d.claims.GetIntOr("min", 0), -9223372036854775807 - 1)
+			t.Equal(d.claims.GetIntOr("max", 0), 9223372036854775807)
+		}
+		.Err(e) => t.Fail("I64 boundary payload should parse: ${e}")
+	}
+	let overflowPayload = "{\"sub\":\"edge\",\"exp\":2000000000,\"v\":9223372036854775808}"
+	if let .Ok(_) = Verify(SignRawPayloadTest(secret, overflowPayload), secret, opts) {
+		t.Fail("I64 overflow payload must be rejected")
+	}
+}
+
+@Test
+fun TestClaimsBuilderAndRegisteredClaimSerialization(t: ^testing.Test) {
+	let secret = "claims-builder-secret"
+	let opts = VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }
+
+	var builder = ClaimsBuilder.New()
+	builder.SetIss("https://issuer.example")
+	builder.SetSub("user-77")
+	builder.SetAud(["billing-api", "dashboard"])
+	builder.SetExp(2000000000)
+	builder.SetNbf(1900000000)
+	builder.SetIat(1900000000)
+	builder.SetJti("builder-001")
+	builder.SetStr("role", "admin")
+	builder.SetInt("org_id", 7)
+	builder.SetBool("mfa", true)
+	let perms: List[^json.JsonValue] = [box json.JsonValue.Str("read"), box json.JsonValue.Str("write")]
+	builder.SetJson("perms", json.JsonValue.Arr(perms))
+
+	let built = builder.Build()
+	builder.SetStr("mutated_after_build", "yes")
+	t.Assert(!built.HasClaim("mutated_after_build"), "Build() must return an independent snapshot")
+	t.Assert(builder.Build().HasClaim("mutated_after_build"), "subsequent Build() should observe later builder edits")
+
+	match Verify(Sign(.HS256, built, secret), secret, opts) {
+		.Ok(d) => {
+			t.Equal(d.claims.iss, "https://issuer.example")
+			t.Equal(d.claims.sub, "user-77")
+			t.Equal(d.claims.aud.Len(), 2)
+			t.Assert(d.claims.HasAudience("dashboard"), "expected dashboard audience")
+			t.Equal(d.claims.jti, "builder-001")
+			t.Equal(d.claims.GetStrOr("role", ""), "admin")
+			t.Equal(d.claims.GetIntOr("org_id", 0), 7)
+			t.Equal(d.claims.GetBoolOr("mfa", false), true)
+			if let .Some(v) = d.claims.GetJson("perms") {
+				match v {
+					.Arr(arr) => t.Equal(arr.Len(), 2)
+					_ => t.Fail("expected JSON array for 'perms'")
+				}
+			} else {
+				t.Fail("missing 'perms' claim")
+			}
+		}
+		.Err(e) => t.Fail("builder claims verification failed: ${e}")
+	}
+
+	// From() copies base claims; builder edits must not alias the base or earlier builds.
+	let base = Claims{ iss: "base"; exp: 2000000000 }.WithStr("k", "v")
+	var derived = ClaimsBuilder.From(base)
+	derived.SetStr("k2", "v2")
+	let derivedSnapshot = derived.Build()
+	derived.SetStr("k", "changed")
+	t.Equal(base.GetStrOr("k", ""), "v")
+	t.Assert(!base.HasClaim("k2"), "From() must not alias the source claims map")
+	t.Equal(derivedSnapshot.GetStrOr("k", ""), "v")
+	t.Equal(derivedSnapshot.GetStrOr("k2", ""), "v2")
+	match Verify(Sign(.HS256, derivedSnapshot, secret), secret, opts) {
+		.Ok(d) => {
+			t.Equal(d.claims.iss, "base")
+			t.Equal(d.claims.GetStrOr("k", ""), "v")
+			t.Equal(d.claims.GetStrOr("k2", ""), "v2")
+		}
+		.Err(e) => t.Fail("derived claims verification failed: ${e}")
+	}
+
+	// Extra key matching an empty registered field is emitted as that claim.
+	var extraOnly = Claims.New()
+	extraOnly.SetStr("iss", "from-extra")
+	extraOnly.exp = 2000000000
+	match Verify(Sign(.HS256, extraOnly, secret), secret, opts) {
+		.Ok(d) => t.Equal(d.claims.iss, "from-extra")
+		.Err(e) => t.Fail("extra 'iss' claim should round-trip: ${e}")
+	}
+
+	// Extra key shadowing a populated typed field must be skipped (no duplicate JSON key).
+	var shadowed = Claims{ iss: "typed-iss"; exp: 2000000000 }
+	shadowed.SetStr("iss", "shadow-ignored")
+	match Verify(Sign(.HS256, shadowed, secret), secret, opts) {
+		.Ok(d) => t.Equal(d.claims.iss, "typed-iss")
+		.Err(e) => t.Fail("shadowed registered claim must not emit a duplicate key: ${e}")
+	}
+}
+
+@Test
+fun TestUnescapedUtf8AndEscapedStringParsing(t: ^testing.Test) {
+	let secret = "string-parser-secret"
+	let payload = "{\"sub\":\"u8\",\"exp\":2000000000,\"name\":\"林社区 🚀\",\"esc\":\"a\\\"b\\\\c\\n\"}"
+	match Verify(SignRawPayloadTest(secret, payload), secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
+		.Ok(d) => {
+			t.Equal(d.claims.sub, "u8")
+			t.Equal(d.claims.GetStrOr("name", ""), "林社区 🚀")
+			t.Equal(d.claims.GetStrOr("esc", ""), "a\"b\\c\n")
+		}
+		.Err(e) => t.Fail("mixed escaped/unescaped payload failed: ${e}")
+	}
+}
+
+@Test
+fun TestFuzzyTamperRejection(t: ^testing.Test) {
+	let secret = "fuzzy-tamper-secret-key"
+	let opts = VerifyOptions{ allowedAlgs: [.HS256, .HS384, .HS512]; nowUnixSec: 1900000000 }
+	let algs: List[Alg] = [.HS256, .HS384, .HS512]
+	let claims = Claims{
+		iss: "lin-api"
+		sub: "fuzz-user"
+		aud: ["svc-a", "svc-b"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("role", "admin")
+
+	for alg in algs {
+		let token = Sign(alg, claims, secret)
+		if let .Err(e) = Verify(token, secret, opts) {
+			t.Fail("baseline token failed before tampering: ${e}")
+		}
+		let stride = if token.Len() / 32 > 1 { token.Len() / 32 } else { 1 }
+		var i: I64 = 0
+		var mutations: I64 = 0
+		for i < token.Len() {
+			let original = token.ByteAt(i)
+			let replacement = if original == b'A' { "B" } else { "A" }
+			let mutated = token.Slice(0, i) + replacement + token.Slice(i + 1, token.Len())
+			if let .Ok(_) = Verify(mutated, secret, opts) {
+				t.Fail("single-byte mutation at ${i} of ${alg.ToString()} token must fail")
+			}
+			mutations += 1
+			i += stride
+		}
+		t.Assert(mutations >= 16, "fuzzy tamper test should exercise at least 16 mutations")
+
+		// Structural truncation and append mutations packed into the signature segment.
+		if let .Ok(_) = Verify(token.Slice(0, token.Len() - 1), secret, opts) {
+			t.Fail("truncated ${alg.ToString()} token must fail")
+		}
+		if let .Ok(_) = Verify(token + "A", secret, opts) {
+			t.Fail("trailing-byte ${alg.ToString()} token must fail")
+		}
+	}
+}
