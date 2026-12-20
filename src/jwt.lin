@@ -454,15 +454,6 @@ pub fun ParseAlg(name: String) -> Alg ! String {
 }
 
 def Alg {
-	/// Returns the canonical RFC 7518 algorithm identifier (`"HS256"`, `"HS384"`, or `"HS512"`).
-	pub fun ToString(self) -> String {
-		match self {
-			.HS256 => "HS256"
-			.HS384 => "HS384"
-			.HS512 => "HS512"
-		}
-	}
-
 	/// Parses a JWS `"alg"` string into an `Alg`.
 
 	pub fun Parse(name: String) -> Alg ! String {
@@ -509,6 +500,7 @@ def Alg: Eq {
 }
 
 def Alg: ToString {
+	/// Returns the canonical RFC 7518 algorithm identifier (`"HS256"`, `"HS384"`, or `"HS512"`).
 	pub fun ToString(self) -> String {
 		match self {
 			.HS256 => "HS256"
@@ -744,6 +736,7 @@ def StrictJsonParser {
 		}
 
 		let val: I64 = if neg {
+
 			if acc == 9223372036854775808u64 {
 				-9223372036854775807 - 1
 			} else {
@@ -752,6 +745,7 @@ def StrictJsonParser {
 		} else {
 			acc as I64
 		}
+
 		.Ok(box json.JsonValue.Int(val))
 	}
 
