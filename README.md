@@ -1,13 +1,13 @@
 # jwt
 
-Pure-Lin zero-dependency RFC 7519 JSON Web Token (JWT) signing, constant-time verification (`HS256` / `HS384` / `HS512`), claims validation, RFC 4648 §5 Base64URL encoding/decoding, and OAuth2 HTTP `Bearer` token extraction for the [Lin](https://github.com/linlang-dev/lin) programming language.
+Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (`HS256` / `HS384` / `HS512`), claims validation, RFC 4648 §5 Base64URL encoding/decoding, and OAuth2 HTTP `Bearer` token extraction for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
 ## Features
 
-- **Zero External Dependencies**: Self-contained byte-safe FIPS 180-4 SHA-256 / SHA-384 / SHA-512 and RFC 2104 HMAC (`HS256`, `HS384`, `HS512`).
+- **Pure-Lin Shared HMAC Core**: Reuses `lin-community/hmac` for byte-safe FIPS 180-4 SHA-256 / SHA-384 / SHA-512 and RFC 2104 HMAC (`HS256`, `HS384`, `HS512`) with no FFI.
 - **Algorithm-Confusion Protection**: `Alg` strictly models `HS256`, `HS384`, and `HS512`—explicitly rejecting `"alg": "none"` (case-insensitively), unsupported algorithms, critical header extensions (`"crit"`), duplicate JSON keys, and empty or mismatched `allowedAlgs`.
 - **Constant-Time Signature Verification**: Authenticates the raw JWS signing input (`<header>.<payload>`) in constant time via `EqualBytes` before parsing untrusted payload claims.
-- **RFC 7519 Claims & Clock-Skew Validation**: Supports `iss`, `sub`, `aud` (seamlessly parsing both single JSON string `"app"` and JSON string array `["app1", "app2"]` per RFC 7519 §4.1.3), `exp`, `nbf`, `iat`, `jti`, `leewaySec`, deterministic `nowUnixSec` injection, and typed custom claims (`WithStr` / `WithInt` / `WithBool` / `WithJson`, `Set*`, `Get*`).
+- **RFC 7519 Claims & Clock-Skew Validation**: Supports `iss`, `sub`, `aud` (seamlessly parsing both single JSON string `"app"` and JSON string array `["app1", "app2"]` per RFC 7519 §4.1.3), `exp`, `nbf`, `iat`, `jti`, `leewaySec`, deterministic `nowUnixSec` injection, and typed custom claims (`WithStr` / `WithInt` / `WithBool` / `WithJson`, `Set*`, `Get*`). For many custom claims, `ClaimsBuilder` builds them in O(k) instead of repeatedly copying the claims map.
 - **Strict RFC 4648 §5 Base64URL**: Unpadded `-` and `_` encoding/decoding (`Base64UrlEncodeBytes`, `Base64UrlEncode`, `Base64UrlDecodeBytes`, `Base64UrlDecode`) with non-canonical trailing-bit rejection to prevent token signature malleability.
 - **Unverified Header Inspection & OAuth2 Bearer Helper**: `DecodeUnverified` (for reading `header.kid` prior to key lookup) and `ExtractBearer` (ASCII case-insensitive `Authorization: Bearer <token>` extraction).
 
@@ -15,7 +15,7 @@ Pure-Lin zero-dependency RFC 7519 JSON Web Token (JWT) signing, constant-time ve
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.1.0"
+"lin-community/jwt" = "0.1.1"
 ```
 
 ```bash

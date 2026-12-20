@@ -8,3 +8,4 @@ description_zh = "纯 Lin 实现的 RFC 7519 JWT 签发、恒定时间验签（H
 license = "Apache-2.0"
 
 [dependencies]
+"lin-community/hmac" = "0.1.0"

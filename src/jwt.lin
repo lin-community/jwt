@@ -1,79 +1,35 @@
 //! Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS256/HS384/HS512),
 //! claims validation, RFC 4648 §5 Base64URL encoding/decoding, and OAuth2 Bearer extraction.
 
-import std.ffi
+import hmac
 import std.json
 import std.time
 
 const BASE64URL_ALPHABET: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const MAX_JSON_DEPTH: I64 = 64
 const I64_MAX_VAL: I64 = 9223372036854775807
-
-@When(BuildTarget.IS_UNIX)
-@Extern("clock_gettime", lib: "c")
-unsafe fun unix_clock_gettime(clkId: ffi.CInt, ts: *I64) -> ffi.CInt
-
-@When(BuildTarget.OS == .Windows)
-@Extern("GetSystemTimeAsFileTime", lib: "kernel32")
-unsafe fun win_get_system_time_as_file_time(ft: *U32)
+// RFC 2104 §2 inner/outer HMAC padding bytes
+const HMAC_IPAD_BYTE: U8 = 0x36 as U8
+const HMAC_OPAD_BYTE: U8 = 0x5c as U8
 
 /// Returns the current system wall-clock Unix epoch timestamp in seconds (UTC).
-@When(BuildTarget.IS_UNIX)
 pub fun NowUnixSec() -> I64 {
-	unsafe {
-		var ts = Array[I64, 2].Zero()
-		_ = unix_clock_gettime(0 as ffi.CInt, ts.AsPtr())
-		ts[0]
-	}
-}
-
-/// Returns the current system wall-clock Unix epoch timestamp in seconds (UTC).
-@When(BuildTarget.OS == .Windows)
-pub fun NowUnixSec() -> I64 {
-	unsafe {
-		var ft = Array[U32, 2].Zero()
-		win_get_system_time_as_file_time(ft.AsPtr())
-		let ticks = ft[1] as U64 << 32 as U64 | ft[0] as U64
-		(ticks / 10000000 as U64) as I64 - 11644473600
-	}
-}
-
-/// Returns the current timestamp in seconds on non-Unix, non-Windows targets.
-@When(!BuildTarget.IS_UNIX && BuildTarget.OS != .Windows)
-pub fun NowUnixSec() -> I64 {
-	time.NowNanos() / 1000000000
+	time.SystemTime.Now().UnixSeconds()
 }
 
 /// Converts the raw bytes of `s` into a `List[U8]`.
 pub fun StringToBytes(s: String) -> List[U8] {
-	let out: List[U8] = []
-	var i: I64 = 0
-	for i < s.Len() {
-		out.Push(s.ByteAt(i))
-		i += 1
-	}
-	out
+	hmac.StringToBytes(s)
 }
 
 /// Builds a `String` from raw `bytes` (preserving embedded NUL and non-UTF8 bytes).
 pub fun BytesToString(bytes: List[U8]) -> String {
-	let sb = StringBuilder.New()
-	for b in bytes {
-		sb.AppendByte(b)
-	}
-	sb.Build()
+	hmac.BytesToString(bytes)
 }
 
 /// Compares two byte slices in constant time without early-exit branches on byte differences.
 pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
-	var diff: U8 = 0 as U8
-	var i: I64 = 0
-	for i < a.Len() {
-		diff = diff | a[i] ^ b[i]
-		i += 1
-	}
-	diff == 0 as U8
+	hmac.EqualBytes(a, b)
 }
 
 // --- RFC 4648 §5 Base64URL (unpadded '-' and '_') ---
@@ -174,245 +130,6 @@ pub fun Base64UrlDecode(s: String) -> String ! String {
 	.Ok(BytesToString(bytes))
 }
 
-// --- Internal Self-Contained FIPS 180-4 SHA-256 / SHA-384 / SHA-512 & RFC 2104 HMAC ---
-
-fun Rotr32(x: U32, n: U32) -> U32 {
-	x >> n | x << 32 as U32 - n
-}
-
-fun Rotr64(x: U64, n: U64) -> U64 {
-	x >> n | x << 64 as U64 - n
-}
-
-fun Sha256Digest(data: List[U8]) -> List[U8] {
-	let k: List[U32] = [0x428a2f98 as U32, 0x71374491 as U32, 0xb5c0fbcf as U32, 0xe9b5dba5 as U32, 0x3956c25b as U32, 0x59f111f1 as U32, 0x923f82a4 as U32, 0xab1c5ed5 as U32, 0xd807aa98 as U32, 0x12835b01 as U32, 0x243185be as U32, 0x550c7dc3 as U32, 0x72be5d74 as U32, 0x80deb1fe as U32, 0x9bdc06a7 as U32, 0xc19bf174 as U32, 0xe49b69c1 as U32, 0xefbe4786 as U32, 0x0fc19dc6 as U32, 0x240ca1cc as U32, 0x2de92c6f as U32, 0x4a7484aa as U32, 0x5cb0a9dc as U32, 0x76f988da as U32, 0x983e5152 as U32, 0xa831c66d as U32, 0xb00327c8 as U32, 0xbf597fc7 as U32, 0xc6e00bf3 as U32, 0xd5a79147 as U32, 0x06ca6351 as U32, 0x14292967 as U32, 0x27b70a85 as U32, 0x2e1b2138 as U32, 0x4d2c6dfc as U32, 0x53380d13 as U32, 0x650a7354 as U32, 0x766a0abb as U32, 0x81c2c92e as U32, 0x92722c85 as U32, 0xa2bfe8a1 as U32, 0xa81a664b as U32, 0xc24b8b70 as U32, 0xc76c51a3 as U32, 0xd192e819 as U32, 0xd6990624 as U32, 0xf40e3585 as U32, 0x106aa070 as U32, 0x19a4c116 as U32, 0x1e376c08 as U32, 0x2748774c as U32, 0x34b0bcb5 as U32, 0x391c0cb3 as U32, 0x4ed8aa4a as U32, 0x5b9cca4f as U32, 0x682e6ff3 as U32, 0x748f82ee as U32, 0x78a5636f as U32, 0x84c87814 as U32, 0x8cc70208 as U32, 0x90befffa as U32, 0xa4506ceb as U32, 0xbef9a3f7 as U32, 0xc67178f2 as U32]
-	var h0: U32 = 0x6a09e667 as U32
-	var h1: U32 = 0xbb67ae85 as U32
-	var h2: U32 = 0x3c6ef372 as U32
-	var h3: U32 = 0xa54ff53a as U32
-	var h4: U32 = 0x510e527f as U32
-	var h5: U32 = 0x9b05688c as U32
-	var h6: U32 = 0x1f83d9ab as U32
-	var h7: U32 = 0x5be0cd19 as U32
-
-	let msg: List[U8] = []
-	for b in data {
-		msg.Push(b)
-	}
-	let bitLen = data.Len() as U64 * 8 as U64
-	msg.Push(0x80 as U8)
-	for msg.Len() % 64 != 56 {
-		msg.Push(0 as U8)
-	}
-	var sh: I64 = 56
-	for sh >= 0 {
-		msg.Push((bitLen >> sh as U64 & 255 as U64) as U8)
-		sh -= 8
-	}
-
-	let w: List[U32] = []
-	var wi: I64 = 0
-	for wi < 64 {
-		w.Push(0 as U32)
-		wi += 1
-	}
-
-	var off: I64 = 0
-	for off < msg.Len() {
-		var j: I64 = 0
-		for j < 16 {
-			let base = off + j * 4
-			let b0 = msg[base] as U32
-			let b1 = msg[base + 1] as U32
-			let b2 = msg[base + 2] as U32
-			let b3 = msg[base + 3] as U32
-			w.Set(j, b0 << 24 | b1 << 16 | b2 << 8 | b3)
-			j += 1
-		}
-		j = 16
-		for j < 64 {
-			let s0 = Rotr32(w[j - 15], 7 as U32) ^ Rotr32(w[j - 15], 18 as U32) ^ w[j - 15] >> 3
-			let s1 = Rotr32(w[j - 2], 17 as U32) ^ Rotr32(w[j - 2], 19 as U32) ^ w[j - 2] >> 10
-			w.Set(j, w[j - 16] + s0 + w[j - 7] + s1)
-			j += 1
-		}
-		var a = h0
-		var b = h1
-		var c = h2
-		var d = h3
-		var e = h4
-		var f = h5
-		var g = h6
-		var hh = h7
-		j = 0
-		for j < 64 {
-			let sum1 = Rotr32(e, 6 as U32) ^ Rotr32(e, 11 as U32) ^ Rotr32(e, 25 as U32)
-			let ch = e & f ^ (e ^ 0xFFFFFFFF as U32) & g
-			let temp1 = hh + sum1 + ch + k[j] + w[j]
-			let sum0 = Rotr32(a, 2 as U32) ^ Rotr32(a, 13 as U32) ^ Rotr32(a, 22 as U32)
-			let maj = a & b ^ a & c ^ b & c
-			let temp2 = sum0 + maj
-			hh = g
-			g = f
-			f = e
-			e = d + temp1
-			d = c
-			c = b
-			b = a
-			a = temp1 + temp2
-			j += 1
-		}
-		h0 = h0 + a
-		h1 = h1 + b
-		h2 = h2 + c
-		h3 = h3 + d
-		h4 = h4 + e
-		h5 = h5 + f
-		h6 = h6 + g
-		h7 = h7 + hh
-		off += 64
-	}
-
-	let out: List[U8] = []
-	let hs = [h0, h1, h2, h3, h4, h5, h6, h7]
-	for hv in hs {
-		out.Push((hv >> 24 & 255 as U32) as U8)
-		out.Push((hv >> 16 & 255 as U32) as U8)
-		out.Push((hv >> 8 & 255 as U32) as U8)
-		out.Push((hv & 255 as U32) as U8)
-	}
-	out
-}
-
-fun Sha512FamilyDigest(data: List[U8], iv: List[U64], outWords: I64) -> List[U8] {
-	let k: List[U64] = [0x428a2f98d728ae22 as U64, 0x7137449123ef65cd as U64, 0xb5c0fbcfec4d3b2f as U64, 0xe9b5dba58189dbbc as U64, 0x3956c25bf348b538 as U64, 0x59f111f1b605d019 as U64, 0x923f82a4af194f9b as U64, 0xab1c5ed5da6d8118 as U64, 0xd807aa98a3030242 as U64, 0x12835b0145706fbe as U64, 0x243185be4ee4b28c as U64, 0x550c7dc3d5ffb4e2 as U64, 0x72be5d74f27b896f as U64, 0x80deb1fe3b1696b1 as U64, 0x9bdc06a725c71235 as U64, 0xc19bf174cf692694 as U64, 0xe49b69c19ef14ad2 as U64, 0xefbe4786384f25e3 as U64, 0x0fc19dc68b8cd5b5 as U64, 0x240ca1cc77ac9c65 as U64, 0x2de92c6f592b0275 as U64, 0x4a7484aa6ea6e483 as U64, 0x5cb0a9dcbd41fbd4 as U64, 0x76f988da831153b5 as U64, 0x983e5152ee66dfab as U64, 0xa831c66d2db43210 as U64, 0xb00327c898fb213f as U64, 0xbf597fc7beef0ee4 as U64, 0xc6e00bf33da88fc2 as U64, 0xd5a79147930aa725 as U64, 0x06ca6351e003826f as U64, 0x142929670a0e6e70 as U64, 0x27b70a8546d22ffc as U64, 0x2e1b21385c26c926 as U64, 0x4d2c6dfc5ac42aed as U64, 0x53380d139d95b3df as U64, 0x650a73548baf63de as U64, 0x766a0abb3c77b2a8 as U64, 0x81c2c92e47edaee6 as U64, 0x92722c851482353b as U64, 0xa2bfe8a14cf10364 as U64, 0xa81a664bbc423001 as U64, 0xc24b8b70d0f89791 as U64, 0xc76c51a30654be30 as U64, 0xd192e819d6ef5218 as U64, 0xd69906245565a910 as U64, 0xf40e35855771202a as U64, 0x106aa07032bbd1b8 as U64, 0x19a4c116b8d2d0c8 as U64, 0x1e376c085141ab53 as U64, 0x2748774cdf8eeb99 as U64, 0x34b0bcb5e19b48a8 as U64, 0x391c0cb3c5c95a63 as U64, 0x4ed8aa4ae3418acb as U64, 0x5b9cca4f7763e373 as U64, 0x682e6ff3d6b2b8a3 as U64, 0x748f82ee5defb2fc as U64, 0x78a5636f43172f60 as U64, 0x84c87814a1f0ab72 as U64, 0x8cc702081a6439ec as U64, 0x90befffa23631e28 as U64, 0xa4506cebde82bde9 as U64, 0xbef9a3f7b2c67915 as U64, 0xc67178f2e372532b as U64, 0xca273eceea26619c as U64, 0xd186b8c721c0c207 as U64, 0xeada7dd6cde0eb1e as U64, 0xf57d4f7fee6ed178 as U64, 0x06f067aa72176fba as U64, 0x0a637dc5a2c898a6 as U64, 0x113f9804bef90dae as U64, 0x1b710b35131c471b as U64, 0x28db77f523047d84 as U64, 0x32caab7b40c72493 as U64, 0x3c9ebe0a15c9bebc as U64, 0x431d67c49c100d4c as U64, 0x4cc5d4becb3e42b6 as U64, 0x597f299cfc657e2a as U64, 0x5fcb6fab3ad6faec as U64, 0x6c44198c4a475817 as U64]
-
-	var h0 = iv[0]
-	var h1 = iv[1]
-	var h2 = iv[2]
-	var h3 = iv[3]
-	var h4 = iv[4]
-	var h5 = iv[5]
-	var h6 = iv[6]
-	var h7 = iv[7]
-
-	let msg: List[U8] = []
-	for b in data {
-		msg.Push(b)
-	}
-	let byteLen = data.Len() as U64
-	let lenHi = byteLen >> 61 as U64
-	let lenLo = byteLen << 3 as U64
-	msg.Push(0x80 as U8)
-	for msg.Len() % 128 != 112 {
-		msg.Push(0 as U8)
-	}
-	var sh: I64 = 56
-	for sh >= 0 {
-		msg.Push((lenHi >> sh as U64 & 255 as U64) as U8)
-		sh -= 8
-	}
-	sh = 56
-	for sh >= 0 {
-		msg.Push((lenLo >> sh as U64 & 255 as U64) as U8)
-		sh -= 8
-	}
-
-	let w: List[U64] = []
-	var wi: I64 = 0
-	for wi < 80 {
-		w.Push(0 as U64)
-		wi += 1
-	}
-
-	var off: I64 = 0
-	for off < msg.Len() {
-		var j: I64 = 0
-		for j < 16 {
-			let base = off + j * 8
-			let b0 = msg[base] as U64
-			let b1 = msg[base + 1] as U64
-			let b2 = msg[base + 2] as U64
-			let b3 = msg[base + 3] as U64
-			let b4 = msg[base + 4] as U64
-			let b5 = msg[base + 5] as U64
-			let b6 = msg[base + 6] as U64
-			let b7 = msg[base + 7] as U64
-			let word = b0 << 56 as U64 | b1 << 48 as U64 | b2 << 40 as U64 | b3 << 32 as U64 | b4 << 24 as U64 | b5 << 16 as U64 | b6 << 8 as U64 | b7
-			w.Set(j, word)
-			j += 1
-		}
-		j = 16
-		for j < 80 {
-			let w15 = w[j - 15]
-			let w2 = w[j - 2]
-			let s0 = Rotr64(w15, 1 as U64) ^ Rotr64(w15, 8 as U64) ^ w15 >> 7 as U64
-			let s1 = Rotr64(w2, 19 as U64) ^ Rotr64(w2, 61 as U64) ^ w2 >> 6 as U64
-			w.Set(j, w[j - 16] + s0 + w[j - 7] + s1)
-			j += 1
-		}
-		var a = h0
-		var b = h1
-		var c = h2
-		var d = h3
-		var e = h4
-		var f = h5
-		var g = h6
-		var hh = h7
-		j = 0
-		for j < 80 {
-			let sum1 = Rotr64(e, 14 as U64) ^ Rotr64(e, 18 as U64) ^ Rotr64(e, 41 as U64)
-			let ch = e & f ^ (e ^ 0xFFFFFFFFFFFFFFFF as U64) & g
-			let temp1 = hh + sum1 + ch + k[j] + w[j]
-			let sum0 = Rotr64(a, 28 as U64) ^ Rotr64(a, 34 as U64) ^ Rotr64(a, 39 as U64)
-			let maj = a & b ^ a & c ^ b & c
-			let temp2 = sum0 + maj
-			hh = g
-			g = f
-			f = e
-			e = d + temp1
-			d = c
-			c = b
-			b = a
-			a = temp1 + temp2
-			j += 1
-		}
-		h0 = h0 + a
-		h1 = h1 + b
-		h2 = h2 + c
-		h3 = h3 + d
-		h4 = h4 + e
-		h5 = h5 + f
-		h6 = h6 + g
-		h7 = h7 + hh
-		off += 128
-	}
-
-	let out: List[U8] = []
-	let hs: List[U64] = [h0, h1, h2, h3, h4, h5, h6, h7]
-	var idx: I64 = 0
-	for idx < outWords {
-		let hv = hs[idx]
-		var shOut: I64 = 56
-		for shOut >= 0 {
-			out.Push((hv >> shOut as U64 & 255 as U64) as U8)
-			shOut -= 8
-		}
-		idx += 1
-	}
-	out
-}
-
-fun Sha384Digest(data: List[U8]) -> List[U8] {
-	let iv: List[U64] = [0xcbbb9d5dc1059ed8 as U64, 0x629a292a367cd507 as U64, 0x9159015a3070dd17 as U64, 0x152fecd8f70e5939 as U64, 0x67332667ffc00b31 as U64, 0x8eb44a8768581511 as U64, 0xdb0c2e0d64f98fa7 as U64, 0x47b5481dbefa4fa4 as U64]
-	Sha512FamilyDigest(data, iv, 6)
-}
-
-fun Sha512Digest(data: List[U8]) -> List[U8] {
-	let iv: List[U64] = [0x6a09e667f3bcc908 as U64, 0xbb67ae8584caa73b as U64, 0x3c6ef372fe94f82b as U64, 0xa54ff53a5f1d36f1 as U64, 0x510e527fade682d1 as U64, 0x9b05688c2b3e6c1f as U64, 0x1f83d9abfb41bd6b as U64, 0x5be0cd19137e2179 as U64]
-	Sha512FamilyDigest(data, iv, 8)
-}
-
 /// Supported JWS HMAC signing algorithms (RFC 7518 §3.2).
 ///
 /// The insecure `"none"` algorithm is intentionally unrepresentable and strictly rejected.
@@ -483,14 +200,6 @@ def Alg {
 			.HS512 => 128
 		}
 	}
-
-	fun HashBytes(self, data: List[U8]) -> List[U8] {
-		match self {
-			.HS256 => Sha256Digest(data)
-			.HS384 => Sha384Digest(data)
-			.HS512 => Sha512Digest(data)
-		}
-	}
 }
 
 def Alg: Eq {
@@ -510,12 +219,34 @@ def Alg: ToString {
 	}
 }
 
+// --- RFC 2104 HMAC via lin-community/hmac ---
+
 /// Computes the byte-safe RFC 2104 HMAC digest for `alg` over `msg` using `key`.
 pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8] {
+	match alg {
+		.HS256 => hmac.HmacSha256Bytes(key, msg)
+		.HS384 => hmac.HmacSha384Bytes(key, msg)
+		.HS512 => hmac.HmacSha512Bytes(key, msg)
+	}
+}
+
+fun HashBytesForAlg(alg: Alg, data: List[U8]) -> List[U8] {
+	match alg {
+		.HS256 => hmac.Sha256Bytes(data)
+		.HS384 => hmac.Sha384Bytes(data)
+		.HS512 => hmac.Sha512Bytes(data)
+	}
+}
+
+// Computes the HMAC tag over `msg[0..end]` without first copying the signing
+// input into a separate `List[U8]`; only the inner hash buffer is materialized.
+fun HmacStringPrefix(alg: Alg, key: List[U8], msg: String, end: I64) -> List[U8] {
 	let blockSize = alg.BlockSize()
-	var kPrime: List[U8] = []
+	let kPrime: List[U8] = []
 	if key.Len() > blockSize {
-		kPrime = alg.HashBytes(key)
+		for b in HashBytesForAlg(alg, key) {
+			kPrime.Push(b)
+		}
 	} else {
 		for b in key {
 			kPrime.Push(b)
@@ -524,28 +255,28 @@ pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8] {
 	for kPrime.Len() < blockSize {
 		kPrime.Push(0 as U8)
 	}
-
 	let inner: List[U8] = []
 	var i: I64 = 0
 	for i < blockSize {
-		inner.Push(kPrime[i] ^ 0x36 as U8)
+		inner.Push(kPrime[i] ^ HMAC_IPAD_BYTE)
 		i += 1
 	}
-	for b in msg {
-		inner.Push(b)
+	i = 0
+	for i < end {
+		inner.Push(msg.ByteAt(i))
+		i += 1
 	}
-	let innerHash = alg.HashBytes(inner)
-
+	let innerHash = HashBytesForAlg(alg, inner)
 	let outer: List[U8] = []
 	i = 0
 	for i < blockSize {
-		outer.Push(kPrime[i] ^ 0x5c as U8)
+		outer.Push(kPrime[i] ^ HMAC_OPAD_BYTE)
 		i += 1
 	}
 	for b in innerHash {
 		outer.Push(b)
 	}
-	alg.HashBytes(outer)
+	HashBytesForAlg(alg, outer)
 }
 
 // --- Strict RFC 8259 JSON Parser & Serializer for std.json.JsonValue ---
@@ -613,6 +344,20 @@ def StrictJsonParser {
 			return .Err("jwt: expected '\"' at start of JSON string")
 		}
 		self.pos += 1
+		// Fast path: unescaped strings (the common JWT case) borrow a slice
+		// instead of building a new String byte by byte.
+		let rawStart = self.pos
+		var scan = rawStart
+		for scan < self.src.Len() {
+			let scanByte = self.src.ByteAt(scan)
+			if scanByte == b'"' {
+				self.pos = scan + 1
+				return .Ok(self.src.Slice(rawStart, scan))
+			}
+			if scanByte == b'\\' || scanByte < 0x20 as U8 { break }
+			scan += 1
+		}
+		if scan >= self.src.Len() { return .Err("jwt: unterminated JSON string") }
 		var sb = StringBuilder.New()
 		for self.pos < self.src.Len() {
 			let b = self.src.ByteAt(self.pos)
@@ -712,20 +457,7 @@ def StrictJsonParser {
 			if self.pos >= self.src.Len() {
 				return .Err("jwt: trailing decimal point in JSON number")
 			}
-			var fracDigits: I64 = 0
-			for self.pos < self.src.Len() {
-				let fb = self.src.ByteAt(self.pos)
-				if fb >= b'0' && fb <= b'9' {
-					if fb != b'0' { return .Err("jwt: fractional JSON numbers are not supported") }
-					fracDigits += 1
-					self.pos += 1
-				} else {
-					break
-				}
-			}
-			if fracDigits == 0 {
-				return .Err("jwt: expected digit after decimal point in JSON number")
-			}
+			return .Err("jwt: fractional JSON numbers are not supported")
 		}
 
 		if self.pos < self.src.Len() {
@@ -907,6 +639,7 @@ fun AppendJsonValue(var sb: StringBuilder, v: json.JsonValue) {
 			}
 		}
 		.Int(n) => sb.AppendI64(n)
+		.Float(f) => sb.AppendF64(f)
 		.Str(s) => AppendEscapedJsonStr(var sb, s)
 		.Arr(items) => {
 			sb.AppendByte(b'[')
@@ -1045,6 +778,23 @@ def Claims {
 		copied
 	}
 
+	fun CloneClaims(self) -> Claims {
+		let nextAud: List[String] = []
+		for a in self.aud {
+			nextAud.Push(a)
+		}
+		Claims{
+			iss: self.iss
+			sub: self.sub
+			aud: nextAud
+			exp: self.exp
+			nbf: self.nbf
+			iat: self.iat
+			jti: self.jti
+			extra: self.CloneExtra()
+		}
+	}
+
 	/// Fluent helper returning a new `Claims` copy with custom string claim `key = val`.
 
 	pub fun WithStr(self, key: String, val: String) -> Claims {
@@ -1066,22 +816,9 @@ def Claims {
 	/// Fluent helper returning a new `Claims` copy with custom JSON claim `key = val`.
 
 	pub fun WithJson(self, key: String, val: json.JsonValue) -> Claims {
-		var nextExtra = self.CloneExtra()
-		nextExtra.Set(key, val)
-		let nextAud: List[String] = []
-		for a in self.aud {
-			nextAud.Push(a)
-		}
-		Claims{
-			iss: self.iss
-			sub: self.sub
-			aud: nextAud
-			exp: self.exp
-			nbf: self.nbf
-			iat: self.iat
-			jti: self.jti
-			extra: nextExtra
-		}
+		var next = self.CloneClaims()
+		next.extra.Set(key, val)
+		next
 	}
 
 	/// Reads custom string claim `key` from `extra`, returning `.None` if absent or not a string.
@@ -1154,6 +891,88 @@ def Claims {
 	}
 }
 
+/// Mutable builder for `Claims` that supports adding many custom claims in O(k)
+/// without the O(k²) map/list copying of repeated immutable `Claims.With*` calls.
+pub struct ClaimsBuilder {
+	claims: Claims
+}
+
+def ClaimsBuilder {
+	/// Creates an empty `ClaimsBuilder`.
+	pub fun New() -> ClaimsBuilder {
+		ClaimsBuilder{ claims: Claims.New() }
+	}
+
+	/// Creates a `ClaimsBuilder` pre-populated with an independent copy of `base`.
+	pub fun From(base: Claims) -> ClaimsBuilder {
+		ClaimsBuilder{ claims: base.CloneClaims() }
+	}
+
+	/// Sets the `iss` claim.
+	pub fun SetIss(var self, value: String) {
+		self.claims.iss = value
+	}
+
+	/// Sets the `sub` claim.
+	pub fun SetSub(var self, value: String) {
+		self.claims.sub = value
+	}
+
+	/// Sets the `aud` claim list.
+	pub fun SetAud(var self, values: List[String]) {
+		let copied: List[String] = []
+		for a in values {
+			copied.Push(a)
+		}
+		self.claims.aud = copied
+	}
+
+	/// Sets the `exp` claim.
+	pub fun SetExp(var self, value: I64) {
+		self.claims.exp = value
+	}
+
+	/// Sets the `nbf` claim.
+	pub fun SetNbf(var self, value: I64) {
+		self.claims.nbf = value
+	}
+
+	/// Sets the `iat` claim.
+	pub fun SetIat(var self, value: I64) {
+		self.claims.iat = value
+	}
+
+	/// Sets the `jti` claim.
+	pub fun SetJti(var self, value: String) {
+		self.claims.jti = value
+	}
+
+	/// Sets custom string claim `key = val`.
+	pub fun SetStr(var self, key: String, val: String) {
+		self.claims.extra.Set(key, json.JsonValue.Str(val))
+	}
+
+	/// Sets custom integer claim `key = val`.
+	pub fun SetInt(var self, key: String, val: I64) {
+		self.claims.extra.Set(key, json.JsonValue.Int(val))
+	}
+
+	/// Sets custom boolean claim `key = val`.
+	pub fun SetBool(var self, key: String, val: Bool) {
+		self.claims.extra.Set(key, json.JsonValue.Bool(val))
+	}
+
+	/// Sets arbitrary JSON custom claim `key = val`.
+	pub fun SetJson(var self, key: String, val: json.JsonValue) {
+		self.claims.extra.Set(key, val)
+	}
+
+	/// Builds an independent `Claims` snapshot of the current builder state.
+	pub fun Build(self) -> Claims {
+		self.claims.CloneClaims()
+	}
+}
+
 /// Decoded JWT components returned by `Verify` and `DecodeUnverified`.
 pub struct DecodedToken {
 	pub header: Header
@@ -1216,50 +1035,47 @@ fun SerializeHeader(header: Header) -> String {
 
 fun SerializeClaims(claims: Claims) -> String {
 	let entries: List[json.JsonEntry] = []
-	var emitted = Set[String].New()
 	if claims.iss.Len() > 0 {
 		entries.Push(json.JsonEntry{ key: "iss"; val: box json.JsonValue.Str(claims.iss) })
-		emitted.Add("iss")
 	}
 	if claims.sub.Len() > 0 {
 		entries.Push(json.JsonEntry{ key: "sub"; val: box json.JsonValue.Str(claims.sub) })
-		emitted.Add("sub")
 	}
 	if claims.aud.Len() == 1 {
 		entries.Push(json.JsonEntry{ key: "aud"; val: box json.JsonValue.Str(claims.aud[0]) })
-		emitted.Add("aud")
 	} else if claims.aud.Len() > 1 {
 		let audItems: List[^json.JsonValue] = []
 		for a in claims.aud {
 			audItems.Push(box json.JsonValue.Str(a))
 		}
 		entries.Push(json.JsonEntry{ key: "aud"; val: box json.JsonValue.Arr(audItems) })
-		emitted.Add("aud")
 	}
 	if claims.exp != 0 {
 		entries.Push(json.JsonEntry{ key: "exp"; val: box json.JsonValue.Int(claims.exp) })
-		emitted.Add("exp")
 	}
 	if claims.nbf != 0 {
 		entries.Push(json.JsonEntry{ key: "nbf"; val: box json.JsonValue.Int(claims.nbf) })
-		emitted.Add("nbf")
 	}
 	if claims.iat != 0 {
 		entries.Push(json.JsonEntry{ key: "iat"; val: box json.JsonValue.Int(claims.iat) })
-		emitted.Add("iat")
 	}
 	if claims.jti.Len() > 0 {
 		entries.Push(json.JsonEntry{ key: "jti"; val: box json.JsonValue.Str(claims.jti) })
-		emitted.Add("jti")
 	}
 
 	var extraKeys = claims.extra.Keys()
 	extraKeys.Sort()
 	for k in extraKeys {
-		if !emitted.Has(k) {
-			if let .Some(v) = claims.extra.Get(k) {
-				entries.Push(json.JsonEntry{ key: k; val: box v })
-			}
+		// Skip keys already emitted from the typed registered-claim fields.
+		if k == "iss" && claims.iss.Len() > 0 { continue }
+		if k == "sub" && claims.sub.Len() > 0 { continue }
+		if k == "aud" && claims.aud.Len() > 0 { continue }
+		if k == "exp" && claims.exp != 0 { continue }
+		if k == "nbf" && claims.nbf != 0 { continue }
+		if k == "iat" && claims.iat != 0 { continue }
+		if k == "jti" && claims.jti.Len() > 0 { continue }
+		if let .Some(v) = claims.extra.Get(k) {
+			entries.Push(json.JsonEntry{ key: k; val: box v })
 		}
 	}
 	StringifyJsonEntries(entries)
@@ -1433,7 +1249,7 @@ pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) ->
 	let headerB64 = Base64UrlEncode(SerializeHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
 	let signingInput = "${headerB64}.${payloadB64}"
-	let mac = HmacBytes(header.alg, secretBytes, StringToBytes(signingInput))
+	let mac = HmacStringPrefix(header.alg, secretBytes, signingInput, signingInput.Len())
 	let sigB64 = Base64UrlEncodeBytes(mac)
 	"${signingInput}.${sigB64}"
 }
@@ -1495,8 +1311,7 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	}
 
 	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
-	let signingInput = StringToBytes(token.Slice(0, parts.signingInputEnd))
-	let expectedMac = HmacBytes(header.alg, secretBytes, signingInput)
+	let expectedMac = HmacStringPrefix(header.alg, secretBytes, token, parts.signingInputEnd)
 	if !EqualBytes(sigBytes, expectedMac) {
 		return .Err("jwt: signature verification failed")
 	}
