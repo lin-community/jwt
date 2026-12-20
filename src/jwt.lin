@@ -240,6 +240,12 @@ fun HashBytesForAlg(alg: Alg, data: List[U8]) -> List[U8] {
 
 // Computes the HMAC tag over `msg[0..end]` without first copying the signing
 // input into a separate `List[U8]`; only the inner hash buffer is materialized.
+//
+// BLOCKED ON HMAC RELEASE (JW-1): registry `lin-community/hmac` 0.1.0 (rev 92932cb)
+// exposes only one-shot HmacSha*Bytes and no streaming HmacHasher / precomputed
+// ipad/opad state. The optimized HmacHasher lives in unpublished local hmac HEAD
+// (rev 4b74fc8), so this local ipad/opad prefix helper remains until that release
+// is published; path dependencies are not used.
 fun HmacStringPrefix(alg: Alg, key: List[U8], msg: String, end: I64) -> List[U8] {
 	let blockSize = alg.BlockSize()
 	let kPrime: List[U8] = []
@@ -468,7 +474,6 @@ def StrictJsonParser {
 		}
 
 		let val: I64 = if neg {
-
 			if acc == 9223372036854775808u64 {
 				-9223372036854775807 - 1
 			} else {

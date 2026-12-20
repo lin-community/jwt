@@ -795,3 +795,46 @@ fun TestFuzzyTamperRejection(t: ^testing.Test) {
 		}
 	}
 }
+
+@Test
+fun TestSigningInputPrefixMatchesOneShotHmac(t: ^testing.Test) {
+	// Regression for the local HmacStringPrefix path: signing/verifying via the
+	// prefix helper must match one-shot hmac.HmacSha*Bytes across all algorithms
+	// and key/message sizes spanning 64/128-byte HMAC block boundaries.
+	let algs: List[Alg] = [.HS256, .HS384, .HS512]
+	let keyLens: List[I64] = [0, 16, 55, 56, 63, 64, 65, 128, 129, 131]
+	let claims = Claims{
+		iss: "lin-api"
+		sub: "prefix-user"
+		aud: ["svc-a"]
+		exp: 2000000000
+		iat: 1900000000
+	}.WithStr("role", "admin").WithInt("n", 42)
+	for alg in algs {
+		var keyLenIdx: I64 = 0
+		for keyLenIdx < keyLens.Len() {
+			let keyBytes: List[U8] = []
+			var k: I64 = 0
+			for k < keyLens[keyLenIdx] {
+				keyBytes.Push((k * 29 + 7 & 0xFF) as U8)
+				k += 1
+			}
+			let token = SignBytes(alg, claims, keyBytes)
+			var lastDot = token.Len() - 1
+			for lastDot >= 0 && token.ByteAt(lastDot) != b'.' {
+				lastDot -= 1
+			}
+			t.Assert(lastDot > 0, "signed token must contain a payload separator")
+			let signingInput = token.Slice(0, lastDot)
+			let sigB64 = token.Slice(lastDot + 1, token.Len())
+			let expectedSig = Base64UrlEncodeBytes(HmacBytes(alg, keyBytes, StringToBytes(signingInput)))
+			t.Equal(sigB64, expectedSig)
+			let opts = VerifyOptions{ allowedAlgs: [alg]; nowUnixSec: 1900000000 }
+			match VerifyBytes(token, keyBytes, opts) {
+				.Ok(d) => t.Assert(d.claims.sub == "prefix-user", "prefix HMAC verification must round-trip claims")
+				.Err(e) => t.Fail("prefix HMAC verification failed for ${alg.ToString()} keyLen=${keyLens[keyLenIdx]}: ${e}")
+			}
+			keyLenIdx += 1
+		}
+	}
+}
