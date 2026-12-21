@@ -933,6 +933,10 @@ pub struct DecodedToken {
 /// - `nowUnixSec`: when `< 0` (default `-1`), uses system wall-clock Unix seconds (`NowUnixSec()`);
 ///   when `>= 0`, uses the injected timestamp for deterministic validation.
 /// - `validateTime`: when `true` (default), enforces `exp` and `nbf` claims.
+/// - `minKeyBytes`: minimum accepted raw HMAC key length in bytes (`0` by default = unrestricted,
+///   preserving backward compatibility). When `> 0`, keys shorter than this are rejected before
+///   any HMAC computation. RFC 7518 §3.2 requires HMAC keys to be at least as large as the hash
+///   output (32 bytes for HS256, 48 for HS384, 64 for HS512).
 pub struct VerifyOptions {
 	pub allowedAlgs: List[Alg] = []
 	pub issuer: String = ""
@@ -941,6 +945,7 @@ pub struct VerifyOptions {
 	pub leewaySec: I64 = 0
 	pub nowUnixSec: I64 = -1
 	pub validateTime: Bool = true
+	pub minKeyBytes: I64 = 0
 }
 
 def VerifyOptions {
@@ -959,6 +964,35 @@ def VerifyOptions {
 
 	pub fun Hs256() -> VerifyOptions {
 		VerifyOptions{ allowedAlgs: [.HS256] }
+	}
+
+	/// Creates `VerifyOptions` permitting only `Alg.HS256` and requiring at least
+	/// `minKeyBytes` bytes of raw HMAC key material (e.g. `32` per RFC 7518 §3.2).
+	pub fun Hs256WithMinKeyBytes(minKeyBytes: I64) -> VerifyOptions {
+		VerifyOptions{ allowedAlgs: [.HS256]; minKeyBytes: minKeyBytes }
+	}
+}
+
+/// Options for the fallible signing helpers (`SignWithOptions`, `SignBytesWithOptions`,
+/// `SignWithHeaderOptions`).
+///
+/// - `minKeyBytes`: minimum accepted raw HMAC key length in bytes (`0` by default = unrestricted,
+///   preserving backward compatibility). When `> 0`, signing with a shorter key returns an error
+///   instead of emitting a weak token. RFC 7518 §3.2 requires HMAC keys to be at least as large
+///   as the hash output (32 bytes for HS256, 48 for HS384, 64 for HS512).
+pub struct SignOptions {
+	pub minKeyBytes: I64 = 0
+}
+
+def SignOptions {
+	/// Creates `SignOptions` with default `minKeyBytes = 0` (unrestricted).
+	pub fun Default() -> SignOptions {
+		SignOptions{ minKeyBytes: 0 }
+	}
+
+	/// Creates `SignOptions` requiring at least `minKeyBytes` bytes of raw HMAC key material.
+	pub fun WithMinKeyBytes(minKeyBytes: I64) -> SignOptions {
+		SignOptions{ minKeyBytes: minKeyBytes }
 	}
 }
 
@@ -1188,6 +1222,8 @@ fun SplitCompactToken(token: String) -> TokenParts ! String {
 // --- Signing, Unverified Inspection, & Constant-Time Verification ---
 
 /// Signs `claims` with `header` and raw `secretBytes`, returning a compact JWS (`header.payload.signature`).
+///
+/// Equivalent to `SignWithHeaderOptions` with default `SignOptions` (`minKeyBytes = 0`).
 pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) -> String {
 	let headerB64 = Base64UrlEncode(SerializeHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
@@ -1199,14 +1235,44 @@ pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) ->
 	"${signingInput}.${sigB64}"
 }
 
+/// Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
+/// `opts.minKeyBytes` before computing the HMAC tag.
+pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> String ! String {
+	if opts.minKeyBytes < 0 { return .Err("jwt: minKeyBytes must be non-negative") }
+	if secretBytes.Len() < opts.minKeyBytes {
+		let algName = header.alg.ToString()
+		return .Err("jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})")
+	}
+	let headerB64 = Base64UrlEncode(SerializeHeader(header))
+	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
+	let signingInput = "${headerB64}.${payloadB64}"
+	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
+	hasher.UpdateString(signingInput)
+	let mac = hasher.Finalize()
+	let sigB64 = Base64UrlEncodeBytes(mac)
+	.Ok("${signingInput}.${sigB64}")
+}
+
 /// Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes`.
 pub fun SignBytes(alg: Alg, claims: Claims, secretBytes: List[U8]) -> String {
 	SignWithHeader(Header.New(alg), claims, secretBytes)
 }
 
+/// Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes` under `opts`,
+/// enforcing `opts.minKeyBytes`.
+pub fun SignBytesWithOptions(alg: Alg, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> String ! String {
+	SignWithHeaderOptions(Header.New(alg), claims, secretBytes, opts)
+}
+
 /// Signs `claims` using `alg` (`typ = "JWT"`) and `secret`.
 pub fun Sign(alg: Alg, claims: Claims, secret: String) -> String {
 	SignWithHeader(Header.New(alg), claims, StringToBytes(secret))
+}
+
+/// Signs `claims` using `alg` (`typ = "JWT"`) and `secret` under `opts`,
+/// enforcing `opts.minKeyBytes`.
+pub fun SignWithOptions(alg: Alg, claims: Claims, secret: String, opts: SignOptions) -> String ! String {
+	SignWithHeaderOptions(Header.New(alg), claims, StringToBytes(secret), opts)
 }
 
 /// Decodes a compact JWT **without verifying its signature or validating time/identity claims**.
@@ -1246,6 +1312,7 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 		return .Err("jwt: allowedAlgs must not be empty")
 	}
 	if opts.leewaySec < 0 { return .Err("jwt: leewaySec must be non-negative") }
+	if opts.minKeyBytes < 0 { return .Err("jwt: minKeyBytes must be non-negative") }
 	let parts = try SplitCompactToken(token)
 	if parts.sigB64.Len() == 0 { return .Err("jwt: missing signature segment") }
 
@@ -1253,6 +1320,10 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	let header = try ParseHeaderJson(rawHeader)
 	if !AlgInList(header.alg, opts.allowedAlgs) {
 		return .Err("jwt: algorithm '${header.alg.ToString()}' is not in allowedAlgs")
+	}
+	if secretBytes.Len() < opts.minKeyBytes {
+		let algName = header.alg.ToString()
+		return .Err("jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})")
 	}
 
 	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)

@@ -61,6 +61,7 @@ pub fun Main() -> I64 {
 		issuer: "https://auth.example.com"
 		audience: "billing-api"
 		leewaySec: 30
+		minKeyBytes: 32
 	}
 	match jwt.Verify(extracted, secret, opts) {
 		.Ok(decoded) => {
@@ -74,6 +75,20 @@ pub fun Main() -> I64 {
 	0
 }
 ```
+
+## Security Notes
+
+- **HMAC Key Length (RFC 7518 §3.2)**: RFC 7518 §3.2 requires a key of the same size as the hash output or larger. Use at least **32 bytes** for `HS256`, **48 bytes** for `HS384`, and **64 bytes** for `HS512` (recommended: 32+ random bytes for HS256, e.g. generated with a CSPRNG).
+- **Configurable Minimum Key Length**: For backward compatibility, `VerifyOptions.minKeyBytes` and `SignOptions.minKeyBytes` default to `0` (unrestricted). Set `minKeyBytes` (e.g. `32` for HS256) to reject short secrets with a clear error before any HMAC computation:
+
+```lin
+// Fallible signing path with an enforced minimum key length
+let token = try jwt.SignWithOptions(.HS256, claims, secret, jwt.SignOptions.WithMinKeyBytes(32))
+let opts = jwt.VerifyOptions{ allowedAlgs: [.HS256]; minKeyBytes: 32 }
+let decoded = try jwt.Verify(token, secret, opts)
+```
+
+- Existing `Sign`, `SignBytes`, `SignWithHeader`, and `Verify`/`VerifyBytes` with default options remain fully backward compatible; pass `minKeyBytes` in `VerifyOptions` or use the `Sign*WithOptions` helpers to enforce a policy.
 
 ## License
 

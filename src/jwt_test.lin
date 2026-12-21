@@ -838,3 +838,116 @@ fun TestSigningInputPrefixMatchesOneShotHmac(t: ^testing.Test) {
 		}
 	}
 }
+
+@Test
+fun TestMinHmacKeyLengthOptions(t: ^testing.Test) {
+	let claims = Claims{ sub: "min-key-user"; exp: 2000000000 }.WithStr("role", "reader")
+	let shortKey = "short"
+	let okKey = "0123456789abcdef0123456789abcdef" // 32 bytes (HS256 RFC 7518 minimum)
+	let shortBytes = StringToBytes(shortKey)
+	let okBytes = StringToBytes(okKey)
+
+	// 1. Default behavior remains unrestricted (minKeyBytes = 0): empty and short keys still sign/verify.
+	let emptyTok = Sign(.HS256, claims, "")
+	match Verify(emptyTok, "", VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
+		.Ok(d) => t.Equal(d.claims.sub, "min-key-user")
+		.Err(e) => t.Fail("default empty-key verification must remain backward compatible: ${e}")
+	}
+	let shortTok = Sign(.HS256, claims, shortKey)
+	match Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
+		.Ok(d) => t.Equal(d.claims.sub, "min-key-user")
+		.Err(e) => t.Fail("default short-key verification must remain backward compatible: ${e}")
+	}
+	match SignWithOptions(.HS256, claims, shortKey, SignOptions.Default()) {
+		.Ok(tok) => match Verify(tok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
+			.Ok(d) => t.Equal(d.claims.sub, "min-key-user")
+			.Err(e) => t.Fail("SignOptions.Default() token failed default verification: ${e}")
+		}
+		.Err(e) => t.Fail("SignOptions.Default() must allow short keys: ${e}")
+	}
+
+	// 2. Signing enforces configured minKeyBytes and reports a clear error below the threshold.
+	if let .Ok(_) = SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(6)) {
+		t.Fail("SignWithOptions must reject key shorter than minKeyBytes")
+	}
+	match SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(6)) {
+		.Ok(_) => t.Fail("unreachable")
+		.Err(e) => t.Assert(e.Contains("HMAC key too short"), "short-key signing error should be explicit, got: ${e}")
+	}
+	match SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(5)) {
+		.Ok(tok) => match Verify(tok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 5 }) {
+			.Ok(d) => t.Equal(d.claims.sub, "min-key-user")
+			.Err(e) => t.Fail("token signed at exact minKeyBytes threshold failed verification: ${e}")
+		}
+		.Err(e) => t.Fail("SignWithOptions should accept key exactly at minKeyBytes threshold: ${e}")
+	}
+	if let .Ok(_) = SignBytesWithOptions(.HS256, claims, shortBytes, SignOptions.WithMinKeyBytes(6)) {
+		t.Fail("SignBytesWithOptions must reject key shorter than minKeyBytes")
+	}
+	if let .Ok(_) = SignWithHeaderOptions(Header.WithKid(.HS256, "k1"), claims, shortBytes, SignOptions.WithMinKeyBytes(6)) {
+		t.Fail("SignWithHeaderOptions must reject key shorter than minKeyBytes")
+	}
+	match SignWithHeaderOptions(Header.WithKid(.HS256, "k1"), claims, okBytes, SignOptions.WithMinKeyBytes(32)) {
+		.Ok(tok) => match VerifyBytes(tok, okBytes, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 32 }) {
+			.Ok(d) => t.Equal(d.header.kid, "k1")
+			.Err(e) => t.Fail("32-byte HS256 key should pass minKeyBytes=32 verification: ${e}")
+		}
+		.Err(e) => t.Fail("SignWithHeaderOptions should accept 32-byte HS256 key: ${e}")
+	}
+	if let .Ok(_) = SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(-1)) {
+		t.Fail("SignWithOptions must reject negative minKeyBytes")
+	}
+
+	// 3. Verification enforces configured minKeyBytes for both Verify and VerifyBytes.
+	if let .Ok(_) = Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
+		t.Fail("Verify must reject key shorter than minKeyBytes")
+	}
+	match Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
+		.Ok(_) => t.Fail("unreachable")
+		.Err(e) => t.Assert(e.Contains("HMAC key too short"), "short-key verification error should be explicit, got: ${e}")
+	}
+	if let .Ok(_) = VerifyBytes(shortTok, shortBytes, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
+		t.Fail("VerifyBytes must reject key shorter than minKeyBytes")
+	}
+	match Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 5 }) {
+		.Ok(d) => t.Equal(d.claims.sub, "min-key-user")
+		.Err(e) => t.Fail("Verify should accept key exactly at minKeyBytes threshold: ${e}")
+	}
+	if let .Ok(_) = Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: -1 }) {
+		t.Fail("Verify must reject negative minKeyBytes")
+	}
+
+	// 4. 32-byte HS256 recommendation: accepted at 32, rejected at 33; constructor helper works.
+	let okTok = SignWithOptions(.HS256, claims, okKey, SignOptions.WithMinKeyBytes(32))
+	let okToken = match okTok {
+		.Ok(tok) => tok
+		.Err(e) => {
+			t.Fail("32-byte HS256 signing failed: ${e}")
+			return
+		}
+	}
+	match Verify(okToken, okKey, VerifyOptions.Hs256WithMinKeyBytes(32)) {
+		.Ok(d) => t.Equal(d.claims.sub, "min-key-user")
+		.Err(e) => t.Fail("32-byte HS256 key should verify with minKeyBytes=32: ${e}")
+	}
+	if let .Ok(_) = Verify(okToken, okKey, VerifyOptions.Hs256WithMinKeyBytes(33)) {
+		t.Fail("32-byte key must be rejected when minKeyBytes=33")
+	}
+	// HS384/HS512 enforce the same configured threshold against their respective keys.
+	let claimsAll = Claims{ sub: "min-key-all"; exp: 2000000000 }
+	let key64 = RepeatByteTest(0x42 as U8, 64)
+	let tok512 = match SignBytesWithOptions(.HS512, claimsAll, key64, SignOptions.WithMinKeyBytes(64)) {
+		.Ok(tok) => tok
+		.Err(e) => {
+			t.Fail("64-byte HS512 signing failed: ${e}")
+			return
+		}
+	}
+	match VerifyBytes(tok512, key64, VerifyOptions{ allowedAlgs: [.HS512]; nowUnixSec: 1900000000; minKeyBytes: 64 }) {
+		.Ok(d) => t.Equal(d.claims.sub, "min-key-all")
+		.Err(e) => t.Fail("64-byte HS512 key should verify with minKeyBytes=64: ${e}")
+	}
+	if let .Ok(_) = VerifyBytes(tok512, key64, VerifyOptions{ allowedAlgs: [.HS512]; nowUnixSec: 1900000000; minKeyBytes: 65 }) {
+		t.Fail("64-byte HS512 key must be rejected when minKeyBytes=65")
+	}
+}
