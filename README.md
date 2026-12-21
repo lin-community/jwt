@@ -15,7 +15,7 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (`HS2
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.1.3"
+"lin-community/jwt" = "0.1.4"
 ```
 
 ```bash
