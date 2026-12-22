@@ -524,7 +524,7 @@ fun TestCustomClaimsAndStrictJsonEdgeCases(t: ^testing.Test) {
 	mutClaims.SetStr("note", "line1\nline2\t\"quoted\"\\slash\x07")
 	mutClaims.SetInt("neg", -42)
 	mutClaims.SetBool("active", true)
-	let perms: List[^json.JsonValue] = [box json.JsonValue.Str("read"), box json.JsonValue.Str("deploy")]
+	let perms: List[json.JsonValue] = [json.JsonValue.Str("read"), json.JsonValue.Str("deploy")]
 	mutClaims.SetJson("perms", json.JsonValue.Arr(perms))
 
 	let tok = Sign(.HS256, mutClaims, secret)
@@ -672,7 +672,7 @@ fun TestClaimsBuilderAndRegisteredClaimSerialization(t: ^testing.Test) {
 	builder.SetStr("role", "admin")
 	builder.SetInt("org_id", 7)
 	builder.SetBool("mfa", true)
-	let perms: List[^json.JsonValue] = [box json.JsonValue.Str("read"), box json.JsonValue.Str("write")]
+	let perms: List[json.JsonValue] = [json.JsonValue.Str("read"), json.JsonValue.Str("write")]
 	builder.SetJson("perms", json.JsonValue.Arr(perms))
 
 	let built = builder.Build()

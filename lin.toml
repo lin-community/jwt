@@ -1,11 +1,11 @@
 [package]
 name = "jwt"
-version = "0.1.5"
-lin = ">=0.19.2"
+version = "0.1.6"
+lin = ">=0.20.0"
 entry = "src"
 description = "Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS256/HS384/HS512), claims validation, and Bearer helpers."
 description_zh = "纯 Lin 实现的 RFC 7519 JWT 签发、恒定时间验签（HS256/HS384/HS512）、声明校验与 OAuth2 Bearer 提取库。"
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/hmac" = "0.1.2"
+"lin-community/hmac" = "^0.1.4"
