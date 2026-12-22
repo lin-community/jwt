@@ -1,0 +1,488 @@
+import hmac
+import std.json
+
+// --- Header & Claims JSON Encoding / Decoding ---
+
+fun SerializeHeader(header: Header) -> String {
+	var obj: Map[String, json.JsonValue] = [:]
+	if header.typ.Len() > 0 {
+		obj.Set("typ", json.JsonValue.Str(header.typ))
+	}
+	obj.Set("alg", json.JsonValue.Str(header.alg.ToString()))
+	if header.kid.Len() > 0 {
+		obj.Set("kid", json.JsonValue.Str(header.kid))
+	}
+	StringifyJsonObject(obj)
+}
+
+fun SerializeClaims(claims: Claims) -> String {
+	var obj: Map[String, json.JsonValue] = [:]
+	if claims.iss.Len() > 0 {
+		obj.Set("iss", json.JsonValue.Str(claims.iss))
+	}
+	if claims.sub.Len() > 0 {
+		obj.Set("sub", json.JsonValue.Str(claims.sub))
+	}
+	if claims.aud.Len() == 1 {
+		obj.Set("aud", json.JsonValue.Str(claims.aud[0]))
+	} else if claims.aud.Len() > 1 {
+		let audItems: List[json.JsonValue] = []
+		for a in claims.aud {
+			audItems.Push(json.JsonValue.Str(a))
+		}
+		obj.Set("aud", json.JsonValue.Arr(audItems))
+	}
+	if claims.exp != 0 {
+		obj.Set("exp", json.JsonValue.Int(claims.exp))
+	}
+	if claims.nbf != 0 {
+		obj.Set("nbf", json.JsonValue.Int(claims.nbf))
+	}
+	if claims.iat != 0 {
+		obj.Set("iat", json.JsonValue.Int(claims.iat))
+	}
+	if claims.jti.Len() > 0 {
+		obj.Set("jti", json.JsonValue.Str(claims.jti))
+	}
+
+	let extraKeys = claims.extra.Keys()
+	for k in extraKeys {
+		// Skip keys already emitted from the typed registered-claim fields.
+		if k == "iss" && claims.iss.Len() > 0 { continue }
+		if k == "sub" && claims.sub.Len() > 0 { continue }
+		if k == "aud" && claims.aud.Len() > 0 { continue }
+		if k == "exp" && claims.exp != 0 { continue }
+		if k == "nbf" && claims.nbf != 0 { continue }
+		if k == "iat" && claims.iat != 0 { continue }
+		if k == "jti" && claims.jti.Len() > 0 { continue }
+		if let .Some(v) = claims.extra.Get(k) {
+			obj.Set(k, v)
+		}
+	}
+	// Deterministic output: StringifyWith(sortKeys: true) sorts all object keys.
+	StringifyJsonObject(obj)
+}
+
+fun ParseHeaderJson(rawJson: String) -> Header ! String {
+	let root = try ParseJsonStrict(rawJson)
+	match root {
+		.Obj(entries) => {
+			var hasAlg = false
+			var alg: Alg = .HS256
+			var typ = ""
+			var kid = ""
+			let keys = entries.Keys()
+			for key in keys {
+				let val = match entries.Get(key) {
+					.Some(v) => v
+					.None => return .Err("jwt: missing header value")
+				}
+				if key == "crit" {
+					return .Err("jwt: unsupported critical header extension 'crit'")
+				} else if key == "alg" {
+					match val {
+						.Str(s) => {
+							alg = try ParseAlg(s)
+							hasAlg = true
+						}
+						_ => return .Err("jwt: header 'alg' must be a string")
+					}
+				} else if key == "typ" {
+					match val {
+						.Str(s) => {
+							typ = s
+						}
+						_ => return .Err("jwt: header 'typ' must be a string")
+					}
+				} else if key == "kid" {
+					match val {
+						.Str(s) => {
+							kid = s
+						}
+						_ => return .Err("jwt: header 'kid' must be a string")
+					}
+				}
+			}
+			if !hasAlg { return .Err("jwt: missing required 'alg' in header") }
+			.Ok(Header{ alg: alg; typ: typ; kid: kid })
+		}
+		_ => .Err("jwt: header must be a JSON object")
+	}
+}
+
+struct ParsedClaims {
+	claims: Claims
+	hasExp: Bool
+	hasNbf: Bool
+	hasIat: Bool
+	hasIss: Bool
+	hasSub: Bool
+	hasAud: Bool
+}
+
+fun ParseClaimsJson(rawJson: String) -> ParsedClaims ! String {
+	let root = try ParseJsonStrict(rawJson)
+	match root {
+		.Obj(entries) => {
+			var claims = Claims.New()
+			var hasExp = false
+			var hasNbf = false
+			var hasIat = false
+			var hasIss = false
+			var hasSub = false
+			var hasAud = false
+			let keys = entries.Keys()
+			for k in keys {
+				let v = match entries.Get(k) {
+					.Some(val) => val
+					.None => return .Err("jwt: missing claim value")
+				}
+				if k == "iss" {
+					match v {
+						.Str(s) => {
+							claims.iss = s
+							hasIss = true
+						}
+						_ => return .Err("jwt: claim 'iss' must be a string")
+					}
+				} else if k == "sub" {
+					match v {
+						.Str(s) => {
+							claims.sub = s
+							hasSub = true
+						}
+						_ => return .Err("jwt: claim 'sub' must be a string")
+					}
+				} else if k == "jti" {
+					match v {
+						.Str(s) => {
+							claims.jti = s
+						}
+						_ => return .Err("jwt: claim 'jti' must be a string")
+					}
+				} else if k == "aud" {
+					hasAud = true
+					match v {
+						.Str(s) => {
+							claims.aud.Push(s)
+						}
+						.Arr(items) => {
+							for item in items {
+								match item {
+									.Str(s) => claims.aud.Push(s)
+									_ => return .Err("jwt: claim 'aud' array elements must be strings")
+								}
+							}
+						}
+						_ => return .Err("jwt: claim 'aud' must be a string or array of strings")
+					}
+				} else if k == "exp" {
+					match v {
+						.Int(n) => {
+							claims.exp = n
+							hasExp = true
+						}
+						_ => return .Err("jwt: claim 'exp' must be an integer NumericDate")
+					}
+				} else if k == "nbf" {
+					match v {
+						.Int(n) => {
+							claims.nbf = n
+							hasNbf = true
+						}
+						_ => return .Err("jwt: claim 'nbf' must be an integer NumericDate")
+					}
+				} else if k == "iat" {
+					match v {
+						.Int(n) => {
+							claims.iat = n
+							hasIat = true
+						}
+						_ => return .Err("jwt: claim 'iat' must be an integer NumericDate")
+					}
+				} else {
+					claims.extra.Set(k, v)
+				}
+			}
+			.Ok(ParsedClaims{
+				claims: claims
+				hasExp: hasExp
+				hasNbf: hasNbf
+				hasIat: hasIat
+				hasIss: hasIss
+				hasSub: hasSub
+				hasAud: hasAud
+			})
+		}
+		_ => .Err("jwt: payload must be a JSON object")
+	}
+}
+
+struct TokenParts {
+	headerB64: String
+	payloadB64: String
+	sigB64: String
+	signingInputEnd: I64
+}
+
+fun SplitCompactToken(token: String) -> TokenParts ! String {
+	var firstDot: I64 = -1
+	var secondDot: I64 = -1
+	var i: I64 = 0
+	for i < token.Len() {
+		if token.ByteAt(i) == b'.' {
+			if firstDot < 0 {
+				firstDot = i
+			} else if secondDot < 0 {
+				secondDot = i
+			} else {
+				return .Err("jwt: invalid compact JWT format (expected 3 segments)")
+			}
+		}
+		i += 1
+	}
+	if firstDot <= 0 || secondDot <= firstDot + 1 {
+		return .Err("jwt: invalid compact JWT format (expected non-empty header and payload segments)")
+	}
+	.Ok(TokenParts{
+		headerB64: token.Slice(0, firstDot)
+		payloadB64: token.Slice(firstDot + 1, secondDot)
+		sigB64: token.Slice(secondDot + 1, token.Len())
+		signingInputEnd: secondDot
+	})
+}
+
+// --- Signing, Unverified Inspection, & Constant-Time Verification ---
+
+/// Signs `claims` with `header` and raw `secretBytes`, returning a compact JWS (`header.payload.signature`).
+///
+/// Equivalent to `SignWithHeaderOptions` with default `SignOptions` (`minKeyBytes = 0`).
+pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) -> String {
+	let headerB64 = Base64UrlEncode(SerializeHeader(header))
+	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
+	let signingInput = "${headerB64}.${payloadB64}"
+	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
+	hasher.UpdateString(signingInput)
+	let mac = hasher.Finalize()
+	let sigB64 = Base64UrlEncodeBytes(mac)
+	"${signingInput}.${sigB64}"
+}
+
+/// Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
+/// `opts.minKeyBytes` before computing the HMAC tag.
+pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> String ! String {
+	if opts.minKeyBytes < 0 { return .Err("jwt: minKeyBytes must be non-negative") }
+	if secretBytes.Len() < opts.minKeyBytes {
+		let algName = header.alg.ToString()
+		return .Err("jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})")
+	}
+	let headerB64 = Base64UrlEncode(SerializeHeader(header))
+	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
+	let signingInput = "${headerB64}.${payloadB64}"
+	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
+	hasher.UpdateString(signingInput)
+	let mac = hasher.Finalize()
+	let sigB64 = Base64UrlEncodeBytes(mac)
+	.Ok("${signingInput}.${sigB64}")
+}
+
+/// Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes`.
+pub fun SignBytes(alg: Alg, claims: Claims, secretBytes: List[U8]) -> String {
+	SignWithHeader(Header.New(alg), claims, secretBytes)
+}
+
+/// Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes` under `opts`,
+/// enforcing `opts.minKeyBytes`.
+pub fun SignBytesWithOptions(alg: Alg, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> String ! String {
+	SignWithHeaderOptions(Header.New(alg), claims, secretBytes, opts)
+}
+
+/// Signs `claims` using `alg` (`typ = "JWT"`) and `secret`.
+pub fun Sign(alg: Alg, claims: Claims, secret: String) -> String {
+	SignWithHeader(Header.New(alg), claims, StringToBytes(secret))
+}
+
+/// Signs `claims` using `alg` (`typ = "JWT"`) and `secret` under `opts`,
+/// enforcing `opts.minKeyBytes`.
+pub fun SignWithOptions(alg: Alg, claims: Claims, secret: String, opts: SignOptions) -> String ! String {
+	SignWithHeaderOptions(Header.New(alg), claims, StringToBytes(secret), opts)
+}
+
+/// Decodes a compact JWT **without verifying its signature or validating time/identity claims**.
+///
+/// Use this ONLY to inspect untrusted metadata (such as `header.kid` for key lookup) prior to calling `Verify`.
+/// Still enforces 3-segment structure, strict Base64URL/JSON decoding, and rejects `"alg": "none"`.
+pub fun DecodeUnverified(token: String) -> DecodedToken ! String {
+	let parts = try SplitCompactToken(token)
+	let rawHeader = try Base64UrlDecode(parts.headerB64)
+	let header = try ParseHeaderJson(rawHeader)
+	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
+	let rawPayload = try Base64UrlDecode(parts.payloadB64)
+	let parsed = try ParseClaimsJson(rawPayload)
+	.Ok(DecodedToken{
+		header: header
+		claims: parsed.claims
+		rawHeader: rawHeader
+		rawPayload: rawPayload
+		signature: sigBytes
+		hasExp: parsed.hasExp
+		hasNbf: parsed.hasNbf
+		hasIat: parsed.hasIat
+		hasIss: parsed.hasIss
+		hasSub: parsed.hasSub
+		hasAud: parsed.hasAud
+	})
+}
+
+fun AlgInList(alg: Alg, list: List[Alg]) -> Bool {
+	for item in list {
+		if item.Equals(alg) { return true }
+	}
+	false
+}
+
+/// Verifies `token` against raw `secretBytes` and `opts`:
+/// 1. Validates compact 3-segment structure and non-empty signature.
+/// 2. Parses JOSE header, rejecting `"none"`/`"crit"` and verifying `header.alg` is in `opts.allowedAlgs`.
+/// 3. Authenticates the HMAC signature over `<header>.<payload>` in constant time BEFORE parsing payload JSON.
+/// 4. Parses claims and validates `exp`, `nbf` (with `opts.leewaySec`), and `iss`/`sub`/`aud` when specified.
+pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -> DecodedToken ! String {
+	if opts.allowedAlgs.Len() == 0 {
+		return .Err("jwt: allowedAlgs must not be empty")
+	}
+	if opts.leewaySec < 0 { return .Err("jwt: leewaySec must be non-negative") }
+	if opts.minKeyBytes < 0 { return .Err("jwt: minKeyBytes must be non-negative") }
+	let parts = try SplitCompactToken(token)
+	if parts.sigB64.Len() == 0 { return .Err("jwt: missing signature segment") }
+
+	let rawHeader = try Base64UrlDecode(parts.headerB64)
+	let header = try ParseHeaderJson(rawHeader)
+	if !AlgInList(header.alg, opts.allowedAlgs) {
+		return .Err("jwt: algorithm '${header.alg.ToString()}' is not in allowedAlgs")
+	}
+	if secretBytes.Len() < opts.minKeyBytes {
+		let algName = header.alg.ToString()
+		return .Err("jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})")
+	}
+
+	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
+	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
+	hasher.UpdateString(token.Slice(0, parts.signingInputEnd))
+	let expectedMac = hasher.Finalize()
+	if !EqualBytes(sigBytes, expectedMac) {
+		return .Err("jwt: signature verification failed")
+	}
+
+	let rawPayload = try Base64UrlDecode(parts.payloadB64)
+	let parsed = try ParseClaimsJson(rawPayload)
+	let claims = parsed.claims
+
+	if opts.validateTime {
+		let now = if opts.nowUnixSec < 0 { NowUnixSec() } else { opts.nowUnixSec }
+		if parsed.hasExp || claims.exp != 0 {
+			if claims.exp <= I64_MAX_VAL - opts.leewaySec && now >= claims.exp + opts.leewaySec {
+				return .Err("jwt: token has expired (exp)")
+			}
+		}
+		if parsed.hasNbf || claims.nbf != 0 {
+			if now <= I64_MAX_VAL - opts.leewaySec && now + opts.leewaySec < claims.nbf {
+				return .Err("jwt: token is not valid yet (nbf)")
+			}
+		}
+	}
+
+	if opts.issuer.Len() > 0 && claims.iss != opts.issuer {
+		return .Err("jwt: invalid issuer (iss)")
+	}
+	if opts.subject.Len() > 0 && claims.sub != opts.subject {
+		return .Err("jwt: invalid subject (sub)")
+	}
+	if opts.audience.Len() > 0 && !claims.HasAudience(opts.audience) {
+		return .Err("jwt: invalid audience (aud)")
+	}
+
+	.Ok(DecodedToken{
+		header: header
+		claims: claims
+		rawHeader: rawHeader
+		rawPayload: rawPayload
+		signature: sigBytes
+		hasExp: parsed.hasExp
+		hasNbf: parsed.hasNbf
+		hasIat: parsed.hasIat
+		hasIss: parsed.hasIss
+		hasSub: parsed.hasSub
+		hasAud: parsed.hasAud
+	})
+}
+
+/// Verifies `token` against `secret` and `opts` in constant time and validates configured claims.
+pub fun Verify(token: String, secret: String, opts: VerifyOptions) -> DecodedToken ! String {
+	VerifyBytes(token, StringToBytes(secret), opts)
+}
+
+/// Convenience helper that verifies an `HS256` JWT against `secret` (enforcing `exp` and `nbf`
+/// against system wall-clock Unix time) and returns its verified `Claims`.
+pub fun VerifyHs256(token: String, secret: String) -> Claims ! String {
+	let decoded = try Verify(token, secret, VerifyOptions.Hs256())
+	.Ok(decoded.claims)
+}
+
+// --- OAuth2 HTTP Bearer Helper (RFC 6750 §2.1) ---
+
+/// Extracts the token from an HTTP `Authorization: Bearer <token>` header value
+/// (ASCII case-insensitive `"Bearer"` scheme).
+pub fun ExtractBearer(authHeader: String) -> String ! String {
+	var start: I64 = 0
+	var end: I64 = authHeader.Len()
+	for start < end {
+		let b = authHeader.ByteAt(start)
+		if b == b' ' || b == b'\t' {
+			start += 1
+		} else {
+			break
+		}
+	}
+	for end > start {
+		let b = authHeader.ByteAt(end - 1)
+		if b == b' ' || b == b'\t' {
+			end -= 1
+		} else {
+			break
+		}
+	}
+
+	if end - start < 7 {
+		return .Err("jwt: missing or invalid Bearer authorization header")
+	}
+	let scheme = authHeader.Slice(start, start + 6)
+	if !AsciiEqualsIgnoreCase(scheme, "Bearer") {
+		return .Err("jwt: authorization scheme is not Bearer")
+	}
+	let sep = authHeader.ByteAt(start + 6)
+	if sep != b' ' && sep != b'\t' {
+		return .Err("jwt: expected whitespace after Bearer scheme")
+	}
+
+	var tokStart = start + 7
+	for tokStart < end {
+		let b = authHeader.ByteAt(tokStart)
+		if b == b' ' || b == b'\t' {
+			tokStart += 1
+		} else {
+			break
+		}
+	}
+	if tokStart >= end { return .Err("jwt: empty Bearer token") }
+
+	let token = authHeader.Slice(tokStart, end)
+	var i: I64 = 0
+	for i < token.Len() {
+		let b = token.ByteAt(i)
+		if b <= 0x20 as U8 || b >= 0x7F as U8 {
+			return .Err("jwt: invalid whitespace or control character in Bearer token")
+		}
+		i += 1
+	}
+	.Ok(token)
+}

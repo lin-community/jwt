@@ -1,0 +1,777 @@
+@file:When(BuildTarget.IS_TEST)
+
+import crypto
+import std.encoding
+import std.testing
+
+const JWS_TEST_ED_SEED_HEX: String = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+const JWS_TEST_ED_PUB_B64: String = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+const JWS_TEST_EC_X_B64: String = "mZa8e4o-54KpDENcUC4HxWsq1A28lgO8VsFTZsqQiZE"
+const JWS_TEST_EC_Y_B64: String = "5LfFWQSmRantYSmObG2qVDG-bZPAJyuiIpFWmJID_WA"
+const JWS_TEST_RSA_N_B64: String = "zR_G3Wfz-t9qe_MMYhyWASROlDvGu3gmUi_MiZXc6Q4VixoIoSJ3ObXQXBqUiAAaI3YNn40VGj2Iny-0HraFOaMNVV1DAJWitUrTVVw-fZ9d13IZw8_We8BF3w4uq80Jfi3G6UhC1Mx6O_3UeVBHgv9NmM0JrL_BBjA6phTGv_IpIH_4Bu9bf_fKgVvTJItZTq-VIerIDL3NYfJNxUxUPYX05UlHu6pd7xCEVBBH_gRXHLxzParcPqVARwvQi7U9AvvBzxSyKmiid4Ub7DoyDDrWZ5Ve3FR_bVpbbtme-ZCGjE8F4934IlQvzw3UTn4BlvS4_aW313g5twzCd1eVPw"
+const JWS_TEST_RSA_E_B64: String = "AQAB"
+
+const JWS_TEST_TOKEN_RS256: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.xcoVEKPIZ_AK3eHnKgZy_PwwbSxnLCidul7ritq0cgSF1jAJka4IOiOLnI64qGm9sZhUdR_ODY6Vd4QhCEZS2No3FM-fQmIsbv-ZNR5kHr30QffLV3VwxDOSqJJ9r5UDKXvIcHMdPCERB1OCHH0QE3Fez17qWUbw_mr2Zku0PNlMGRWjlWLPiWiDyZsRX8gjkJvH5-39sgNyDrMGjaqy5n2bR1gzUAMZDi1fTNZDR9usJQxlz0APZF16Qcp_uiA_RDxglr-IlJMS8fjqNQJj3phqxwyudffm5oUwPm2-mA004gTQFKeqHmfuh3H5TGT-OCRvnzv8oJ9z4yuIiyPjwQ"
+const JWS_TEST_TOKEN_RS384: String = "eyJhbGciOiJSUzM4NCIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.P682TwCBV20fVR3yETBFPV1YjksjBfEYAXevlU9VKq42urONIpZE8Ex1T_xGonWjZXHS_xIxj2GOxMSVPH1RN-LqeUozMpAHRIJMtEVFpS49RTOjfGb0vwgyrxcfWLoL_pJgeG8EiiFbDXP0Wupr-W7gK-_Xmju39CdH8ydKQvZj0EL27jXxiHq-TSXY3r_48fmYKqAhlMOuLowKJGy9RKmhh1udDTlNgwBv8DE82KiwMTPcsIlr9R9_VEfsx-4HXggSqaKglxFouoDeCBNZuRHsSYGeWnThEGYZU3MArdg2YyuzsU-RUV8naPxVRnmqHxfWF4_I5pv1GWQokUCeYw"
+const JWS_TEST_TOKEN_RS512: String = "eyJhbGciOiJSUzUxMiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.d_8qPmTgXp7li8wxQPFnqcctcHYjbTYfsP0QXUmWsp2XPAq7nYa22hTsJkbqCxNeoYtspo1SOf5RNlEv7ygGqqRKASb1X3PsHqz5oQ92hPukVwt2QyiXUsYOlw1tflR8mN7heH0226J2HpmEm0t0Hyia_iHWkFJ9GDCCS_NEPN4Q3xFeW3ayR4WnEtg4D5dwMlhViVbSWfg46HigvQS-oQVNH3zg5aC-paxuTtXm86TsW3ELhBBolKzZLKbNE7mYM7VHP248uksbBOkFqyU-jG_7R7LcS6LOplvFQ2moJdcNAAALc73zIcyApKBJyPulmGRXDDXsbuirzF46DghIcA"
+const JWS_TEST_TOKEN_PS256: String = "eyJhbGciOiJQUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.r_-FoFcwvXVFj_HunIGYh6l8CHj4ygS8S8vkyDz748oRVn47FZ5wOvEYPtbT0IIUnhBurZ-BfJlbjWHI0l3dFr_igUcXTcFaSfcMhrqQFMYLtVR8KUR_aQVQxe8AQz4CawrwzTJD23u_qVQg8OGnWkHRqHETfdYA4W8MdmjmktEntQpZ6uTL_JpkwfZUeJ4m5kZxt5VtU-IBOdSzjyBo4EDSIZCHz5SE0ekzoYof-pAdbHBXn6B67fE4SrWaj7cuJ6x-f3WY6joSPwxMSabDKabN_bXv2Rk4Y40v5fIdSqU7Lm20Wc-RgnzkQvPcbaQitYr9qzA-u6PGO8_4Yqj54w"
+const JWS_TEST_TOKEN_PS384: String = "eyJhbGciOiJQUzM4NCIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.rOSu6gWUEim6kzaLCQnjEy6RGLpTdNdOgZ5NlfodfXG4DeKsKpCo3OLoMGKjr84tvz445xh478lnmHXIntQwpAcZTGK_AVytMgnlTnKFsdGvjXIoxH6poJI6PKuzhwGL5wzaIXTwDHsmLV6AsFYdsqPNjVTigXZkxWCqjZDy0FJNHEZhTEQaz-uniqEydBTXzkDQkbl3i1hQT2cfzL9IAed455X26-XilxlPXO-ah5r0byStoNWZmJp_c2Qta8zVYXZxrQeYEqUVEt6Kta78-YgF5t7coRKfZSIt-8DHyaCMGhgZBf4ff6FwZ13LNKz0F79Mz6158qPvqOBywCLubQ"
+const JWS_TEST_TOKEN_PS512: String = "eyJhbGciOiJQUzUxMiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.Fj-4LSMoVfIaKyj1LJvHLbfMliCoBO4IadLAIVNbUBz10znHr61a93uGgfbPDn5xpPI81mrDIElhnJRI2ymjj9G3cgVGGgSz1ovNM1y5WEIHuybuvfAqkvF4TKUbFn2Fz64_Lrpys75Is_Rh0Pj4JnvuVg9W_cNkxAhXuDe1v807e01MD6AYXVI6YMsLStHbsvKo9JoNb7Uk8gOZX98XFVxqkfJZLmvMC6pvJkLgzhf5eeE94rOD37lbQfWX4KR7SMCaYIsCWM-xYrlkscMjzle3W7WmAHZgDIWNMhTeOagSU04GzIbcMMcuEba7g-oxukTlf-malJj9gKwdGmzNig"
+const JWS_TEST_TOKEN_ES256: String = "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVjLTEiLCJ0eXAiOiJKV1QifQ.eyJhdWQiOlsiYXBpIiwiZGFzaGJvYXJkIl0sImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxOTAwMDAwMDAwLCJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwibmJmIjoxOTAwMDAwMDAwLCJzdWIiOiJ1c2VyLTEifQ.hh_evucmrcCGXZpDb-1q_8llDHseXTYMLkuWoVwvKJKrbTAv8UrSwwFmZiY_7SCqHQsidcRQD2S1jv4pC0uuGg"
+
+fun JwsTestHex(t: ^testing.Test, hex: String) -> List[U8] {
+	match encoding.HexDecode(hex) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			[]
+		}
+	}
+}
+
+fun JwsTestClaims() -> Claims {
+	Claims{
+		iss: "https://issuer.example"
+		sub: "user-1"
+		aud: ["api", "dashboard"]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+	}
+}
+
+fun JwsTestJwksJson() -> String {
+	"{\"keys\":[" + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}," + "{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"ec-1\",\"use\":\"sig\",\"alg\":\"ES256\",\"x\":\"" + JWS_TEST_EC_X_B64 + "\",\"y\":\"" + JWS_TEST_EC_Y_B64 + "\"}," + "{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"use\":\"sig\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"" + JWS_TEST_RSA_E_B64 + "\"}" + "]}"
+}
+
+fun JwsTestOptions() -> JwsVerifyOptions {
+	JwsVerifyOptions{
+		issuer: "https://issuer.example"
+		audience: "api"
+		nowUnixSec: 1950000000
+	}
+}
+
+fun JwsTestFlipSigBit(token: String, sigBytePos: I64) -> String ! String {
+	var dot1: I64 = -1
+	var dot2: I64 = -1
+	var i: I64 = 0
+	for i < token.Len() {
+		if token.ByteAt(i) == b'.' {
+			if dot1 < 0 {
+				dot1 = i
+			} else if dot2 < 0 {
+				dot2 = i
+			}
+		}
+		i += 1
+	}
+	if dot1 < 0 || dot2 < 0 { return .Err("bad token") }
+	let headerB64 = token.Slice(0, dot1)
+	let payloadB64 = token.Slice(dot1 + 1, dot2)
+	let sigB64 = token.Slice(dot2 + 1, token.Len())
+	let sig = try Base64UrlDecodeBytes(sigB64)
+	if sigBytePos < 0 || sigBytePos >= sig.Len() { return .Err("bad sig pos") }
+	sig.Set(sigBytePos, sig[sigBytePos] ^ 1 as U8)
+	.Ok("${headerB64}.${payloadB64}.${Base64UrlEncodeBytes(sig)}")
+}
+
+fun JwsTestSigByteLen(token: String) -> I64 ! String {
+	var dot2: I64 = -1
+	var i: I64 = 0
+	for i < token.Len() {
+		if token.ByteAt(i) == b'.' {
+			dot2 = i
+		}
+		i += 1
+	}
+	if dot2 < 0 { return .Err("bad token") }
+	let sig = try Base64UrlDecodeBytes(token.Slice(dot2 + 1, token.Len()))
+	.Ok(sig.Len())
+}
+
+fun JwsTestTamperPayload(token: String) -> String ! String {
+	var dot1: I64 = -1
+	var dot2: I64 = -1
+	var i: I64 = 0
+	for i < token.Len() {
+		if token.ByteAt(i) == b'.' {
+			if dot1 < 0 {
+				dot1 = i
+			} else if dot2 < 0 {
+				dot2 = i
+			}
+		}
+		i += 1
+	}
+	if dot1 < 0 || dot2 < 0 { return .Err("bad token") }
+	let headerB64 = token.Slice(0, dot1)
+	let sigB64 = token.Slice(dot2 + 1, token.Len())
+	let evil = Base64UrlEncode("{\"iss\":\"https://issuer.example\",\"sub\":\"admin\",\"aud\":\"api\",\"exp\":2000000000}")
+	.Ok("${headerB64}.${evil}.${sigB64}")
+}
+
+@Test
+fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
+	let seed = JwsTestHex(t, JWS_TEST_ED_SEED_HEX)
+	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
+		.Ok(k) => k
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(Base64UrlEncodeBytes(kp.publicKey), JWS_TEST_ED_PUB_B64)
+
+	let claims = JwsTestClaims()
+	let token = match SignEdDsa(claims, seed, "ed-1") {
+		.Ok(tok) => tok
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let opts = JwsTestOptions()
+	let allowed: List[JwsAlg] = [.EdDSA]
+	let dec = match VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, opts) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail("VerifyWithKey EdDSA failed: " + e)
+			return
+		}
+	}
+	t.Equal(dec.header.alg.ToString(), "EdDSA")
+	t.Equal(dec.header.kid, "ed-1")
+	t.Equal(dec.claims.sub, "user-1")
+	t.Equal(dec.claims.iss, "https://issuer.example")
+	t.Equal(dec.claims.aud.Len(), 2)
+	t.Equal(dec.signature.Len(), 64)
+	t.Assert(dec.hasExp && dec.hasNbf && dec.hasIat && dec.hasIss && dec.hasSub && dec.hasAud)
+
+	let jwks = match ParseJwkSet(JwsTestJwksJson()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("ParseJwkSet failed: " + e)
+			return
+		}
+	}
+	t.Equal(jwks.Len(), 3)
+	match VerifyWithJwks(token, jwks, allowed, opts) {
+		.Ok(d2) => {
+			t.Equal(d2.claims.sub, "user-1")
+			t.Equal(d2.header.kid, "ed-1")
+		}
+		.Err(e) => t.Fail("VerifyWithJwks EdDSA failed: " + e)
+	}
+
+	// Header-only decode enforces alg and exposes kid for JWKS lookup.
+	match DecodeJwsHeader(token) {
+		.Ok(h) => {
+			t.Equal(h.alg.ToString(), "EdDSA")
+			t.Equal(h.kid, "ed-1")
+		}
+		.Err(e) => t.Fail("DecodeJwsHeader failed: " + e)
+	}
+
+	// 1-bit signature flips and payload tampering must fail.
+	let flip0 = JwsTestFlipSigBit(token, 0)
+	let flipMid = JwsTestFlipSigBit(token, 32)
+	let flipLast = JwsTestFlipSigBit(token, 63)
+	match flip0 {
+		.Ok(bad) => {
+			if let .Ok(_) = VerifyWithKey(bad, .Ed25519Pub(kp.publicKey), allowed, opts) {
+				t.Fail("EdDSA 1-bit flip at byte 0 must fail")
+			}
+			if let .Ok(_) = VerifyWithJwks(bad, jwks, allowed, opts) {
+				t.Fail("JWKS EdDSA 1-bit flip at byte 0 must fail")
+			}
+		}
+		.Err(e) => t.Fail(e)
+	}
+	match flipMid {
+		.Ok(bad) => {
+			if let .Ok(_) = VerifyWithKey(bad, .Ed25519Pub(kp.publicKey), allowed, opts) {
+				t.Fail("EdDSA 1-bit flip at byte 32 must fail")
+			}
+		}
+		.Err(e) => t.Fail(e)
+	}
+	match flipLast {
+		.Ok(bad) => {
+			if let .Ok(_) = VerifyWithKey(bad, .Ed25519Pub(kp.publicKey), allowed, opts) {
+				t.Fail("EdDSA 1-bit flip at byte 63 must fail")
+			}
+		}
+		.Err(e) => t.Fail(e)
+	}
+	match JwsTestTamperPayload(token) {
+		.Ok(evil) => {
+			if let .Ok(_) = VerifyWithKey(evil, .Ed25519Pub(kp.publicKey), allowed, opts) {
+				t.Fail("tampered EdDSA payload must fail")
+			}
+		}
+		.Err(e) => t.Fail(e)
+	}
+
+	// Algorithm/key-type confusion, empty allowlist, wrong allowlist.
+	if let .Ok(_) = VerifyWithKey(token, .Hmac(StringToBytes("secret")), allowed, opts) {
+		t.Fail("Ed25519 token must not verify with an Hmac key")
+	}
+	if let .Ok(_) = VerifyWithKey(token, .Ed25519Pub(kp.publicKey), [], opts) {
+		t.Fail("empty allowedAlgs must be rejected")
+	}
+	if let .Ok(_) = VerifyWithKey(token, .Ed25519Pub(kp.publicKey), [.ES256], opts) {
+		t.Fail("EdDSA token must be rejected when allowedAlgs only permits ES256")
+	}
+
+	// JWKS kid mismatch / missing kid / JWK alg conflict.
+	let unknownKidTok = match SignEdDsa(claims, seed, "unknown-kid") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	if let .Ok(_) = VerifyWithJwks(unknownKidTok, jwks, allowed, opts) {
+		t.Fail("unknown kid must be rejected by VerifyWithJwks")
+	}
+	let noKidTok = match SignEdDsa(claims, seed, "") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	if let .Ok(_) = VerifyWithJwks(noKidTok, jwks, allowed, opts) {
+		t.Fail("token without kid must be rejected by VerifyWithJwks")
+	}
+	if let .Ok(_) = VerifyWithKey(noKidTok, .Ed25519Pub(kp.publicKey), allowed, opts) {
+		// VerifyWithKey does not require kid.
+	} else {
+		t.Fail("VerifyWithKey should accept a token without kid")
+	}
+	let conflictJwksJson = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"use\":\"sig\",\"alg\":\"RS256\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
+	let conflictJwks = match ParseJwkSet(conflictJwksJson) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("conflict JWKS parse failed: " + e)
+			return
+		}
+	}
+	if let .Ok(_) = VerifyWithJwks(token, conflictJwks, allowed, opts) {
+		t.Fail("JWK alg conflict must be rejected")
+	}
+
+	// alg=none / NONE / None / crit rejection at header decode and verification.
+	let payloadB64 = Base64UrlEncode("{\"sub\":\"user-1\",\"exp\":2000000000}")
+	let noneHeaders: List[String] = ["{\"alg\":\"none\",\"typ\":\"JWT\"}", "{\"alg\":\"NONE\",\"typ\":\"JWT\"}", "{\"alg\":\"None\",\"typ\":\"JWT\"}", "{\"alg\":\"\",\"typ\":\"JWT\"}", "{\"alg\":\"HS256\",\"crit\":[\"exp\"]}"]
+	for nh in noneHeaders {
+		let hB64 = Base64UrlEncode(nh)
+		let tok = "${hB64}.${payloadB64}."
+		if let .Ok(_) = DecodeJwsHeader(tok) {
+			t.Fail("DecodeJwsHeader must reject header: " + nh)
+		}
+		if let .Ok(_) = VerifyWithKey(tok, .Ed25519Pub(kp.publicKey), [.EdDSA, .HS256], opts) {
+			t.Fail("VerifyWithKey must reject header: " + nh)
+		}
+		if let .Ok(_) = VerifyWithJwks(tok, jwks, [.EdDSA, .HS256], opts) {
+			t.Fail("VerifyWithJwks must reject header: " + nh)
+		}
+	}
+
+	// Token size boundary: exact limit passes, limit - 1 rejects.
+	let exactOpts = JwsVerifyOptions{
+		issuer: "https://issuer.example"
+		audience: "api"
+		nowUnixSec: 1950000000
+		maxTokenBytes: token.Len()
+	}
+	match VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, exactOpts) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("token at exact maxTokenBytes should pass: " + e)
+	}
+	let overOpts = JwsVerifyOptions{
+		issuer: "https://issuer.example"
+		audience: "api"
+		nowUnixSec: 1950000000
+		maxTokenBytes: token.Len() - 1
+	}
+	if let .Ok(_) = VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, overOpts) {
+		t.Fail("token over maxTokenBytes must be rejected")
+	}
+
+	// Time validation boundaries.
+	if let .Ok(_) = VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, JwsVerifyOptions{ nowUnixSec: 2000000000 }) {
+		t.Fail("expired EdDSA token must be rejected at exp")
+	}
+	if let .Ok(_) = VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, JwsVerifyOptions{ nowUnixSec: 1899999999 }) {
+		t.Fail("EdDSA token must be rejected before nbf")
+	}
+
+	// SignEdDsa input validation.
+	if let .Ok(_) = SignEdDsa(claims, JwsTestHex(t, "00"), "ed-1") {
+		t.Fail("SignEdDsa must reject a 1-byte seed")
+	}
+	let seed31: List[U8] = []
+	var si: I64 = 0
+	for si < 31 {
+		seed31.Push(1 as U8)
+		si += 1
+	}
+	if let .Ok(_) = SignEdDsa(claims, seed31, "ed-1") {
+		t.Fail("SignEdDsa must reject a 31-byte seed")
+	}
+	if let .Ok(_) = SignEdDsa(claims, seed, "../evil") {
+		t.Fail("SignEdDsa must reject path-traversal kid")
+	}
+}
+
+@Test
+fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
+	let valid = JwsTestJwksJson()
+	let jwks = match ParseJwkSet(valid) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(jwks.Len(), 3)
+	match jwks.FindByKid("ed-1") {
+		.Some(k) => {
+			t.Equal(k.Kty(), "OKP")
+			t.Equal(k.Crv(), "Ed25519")
+			t.Equal(k.Use(), "sig")
+			t.Equal(k.Alg(), "EdDSA")
+			t.Equal(k.KeyType(), "OKP")
+			match k.Key() {
+				.Ed25519Pub(pubBytes) => t.Equal(pubBytes.Len(), 32)
+				_ => t.Fail("expected Ed25519Pub key")
+			}
+		}
+		.None => t.Fail("ed-1 key missing")
+	}
+	match jwks.FindByKid("ec-1") {
+		.Some(k) => match k.Key() {
+			.EcdsaP256Pub(pubBytes) => {
+				t.Equal(pubBytes.Len(), 65)
+				t.Equal(pubBytes[0], 0x04 as U8)
+			}
+			_ => t.Fail("expected EcdsaP256Pub key")
+		}
+		.None => t.Fail("ec-1 key missing")
+	}
+	match jwks.FindByKid("rsa-1") {
+		.Some(k) => match k.Key() {
+			.RsaPub(rk) => {
+				t.Equal(rk.modulus.Len(), 256)
+				t.Equal(rk.exponent.Len(), 3)
+				t.Equal(rk.exponent[0], 0x01 as U8)
+				t.Equal(rk.exponent[2], 0x01 as U8)
+			}
+			_ => t.Fail("expected RsaPub key")
+		}
+		.None => t.Fail("rsa-1 key missing")
+	}
+	t.Assert(jwks.FindByKid("missing") == .None, "unknown kid must return None")
+	t.Assert(jwks.FindByKid("") == .None, "empty kid lookup must return None")
+
+	// RFC 7517 Appendix A.1 EC P-256 public key with use=enc must be rejected by use validation;
+	// the same key with use=sig parses cleanly.
+	let rfcEc = "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4\",\"y\":\"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM\",\"use\":\"enc\",\"kid\":\"1\"}"
+	if let .Ok(_) = ParseJwkSet("{\"keys\":[" + rfcEc + "]}") {
+		t.Fail("JWK with use=enc must be rejected")
+	}
+	let rfcEcSig = "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4\",\"y\":\"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM\",\"use\":\"sig\",\"kid\":\"1\"}]}"
+	match ParseJwkSet(rfcEcSig) {
+		.Ok(s) => t.Equal(s.Len(), 1)
+		.Err(e) => t.Fail("RFC 7517 A.1 EC key with use=sig should parse: " + e)
+	}
+
+	// Limits: exact maxJwksBytes passes; one byte less rejects; maxJwksKeys boundary.
+	let oneKey = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
+	match ParseJwkSetWithLimits(oneKey, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: oneKey.Len(); maxJwksKeys: 1 }) {
+		.Ok(s) => t.Equal(s.Len(), 1)
+		.Err(e) => t.Fail("JWKS at exact byte limit should parse: " + e)
+	}
+	if let .Ok(_) = ParseJwkSetWithLimits(oneKey, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: oneKey.Len() - 1; maxJwksKeys: 1 }) {
+		t.Fail("JWKS over maxJwksBytes must be rejected")
+	}
+	let twoKeys = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-2\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
+	match ParseJwkSetWithLimits(twoKeys, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: 65536; maxJwksKeys: 2 }) {
+		.Ok(s) => t.Equal(s.Len(), 2)
+		.Err(e) => t.Fail("JWKS at exact key limit should parse: " + e)
+	}
+	if let .Ok(_) = ParseJwkSetWithLimits(twoKeys, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: 65536; maxJwksKeys: 1 }) {
+		t.Fail("JWKS over maxJwksKeys must be rejected")
+	}
+
+	// Oversized JWKS bytes rejected before parsing.
+	let big = List[U8].WithCapacity(262_200)
+	var bi: I64 = 0
+	for bi < 262_145 {
+		big.Push(b' ' as U8)
+		bi += 1
+	}
+	let bigStr = BytesToString(big) + "{}"
+	if let .Ok(_) = ParseJwkSet(bigStr) {
+		t.Fail("JWKS larger than 256 KiB must be rejected")
+	}
+
+	// RFC 7518 §3.3/§3.5 RSA modulus boundary: 2048-bit (256 bytes) accepted, 255 bytes rejected.
+	let rsaN256 = match Base64UrlDecodeBytes(JWS_TEST_RSA_N_B64) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	t.Equal(rsaN256.Len(), 256)
+	match ParseJwkSet("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"AQAB\"}]}") {
+		.Ok(s) => t.Equal(s.Len(), 1)
+		.Err(e) => t.Fail("256-byte RSA modulus must parse: " + e)
+	}
+	let rsaN255: List[U8] = []
+	var rni: I64 = 1
+	for rni < rsaN256.Len() {
+		rsaN255.Push(rsaN256[rni])
+		rni += 1
+	}
+	t.Equal(rsaN255.Len(), 255)
+	let rsaN255B64 = Base64UrlEncodeBytes(rsaN255)
+	if let .Ok(_) = ParseJwkSet("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"" + rsaN255B64 + "\",\"e\":\"AQAB\"}]}") {
+		t.Fail("255-byte RSA modulus must be rejected (minimum 2048-bit)")
+	}
+
+	// Adversarial malformed JWKS entries.
+	let badList: List[String] = ["[]", "{}", "{\"keys\":{}}", "{\"keys\":\"nope\"}", "{\"keys\":[123]}", "{\"keys\":[{\"kty\":\"oct\",\"kid\":\"k\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"X25519\",\"kid\":\"k\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"x\":\"AAAA\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\",\"use\":\"enc\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"../etc/passwd\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"a/b\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":7,\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"alg\":\"none\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"alg\":\"\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"key_ops\":[\"sign\"],\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"key_ops\":\"verify\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-384\",\"kid\":\"k\",\"x\":\"" + JWS_TEST_EC_X_B64 + "\",\"y\":\"" + JWS_TEST_EC_Y_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"k\",\"x\":\"AAAA\",\"y\":\"" + JWS_TEST_EC_Y_B64 + "\"}]}", "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"AAAA\",\"e\":\"AQAB\"}]}", "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"Ag\"}]}", "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"AQ\"}]}", "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"01" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"AQAB\"}]}", "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]} trailing"]
+	for bad in badList {
+		if let .Ok(_) = ParseJwkSet(bad) {
+			t.Fail("malformed JWKS must be rejected: " + bad)
+		}
+	}
+
+	// key_ops containing verify is accepted.
+	let opsOk = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"key_ops\":[\"verify\"],\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
+	match ParseJwkSet(opsOk) {
+		.Ok(s) => t.Equal(s.Len(), 1)
+		.Err(e) => t.Fail("key_ops verify should parse: " + e)
+	}
+
+	// maxJwksKeys boundary at 128 vs 129 keys (default limit).
+	var sb = StringBuilder.New()
+	sb.Append("{\"keys\":[")
+	var ki: I64 = 0
+	for ki < 129 {
+		if ki > 0 {
+			sb.Append(",")
+		}
+		sb.Append("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k" + I64ToString(ki) + "\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}")
+		ki += 1
+	}
+	sb.Append("]}")
+	if let .Ok(_) = ParseJwkSet(sb.Build()) {
+		t.Fail("129 JWKS keys must be rejected by default maxJwksKeys=128")
+	}
+}
+
+@Test
+fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
+	let jwks = match ParseJwkSet(JwsTestJwksJson()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let opts = JwsTestOptions()
+	let allAsym: List[JwsAlg] = [.EdDSA, .ES256, .RS256, .RS384, .RS512, .PS256, .PS384, .PS512]
+
+	let algs: List[JwsAlg] = [.RS256, .RS384, .RS512, .PS256, .PS384, .PS512, .ES256]
+	let tokens: List[String] = [JWS_TEST_TOKEN_RS256, JWS_TEST_TOKEN_RS384, JWS_TEST_TOKEN_RS512, JWS_TEST_TOKEN_PS256, JWS_TEST_TOKEN_PS384, JWS_TEST_TOKEN_PS512, JWS_TEST_TOKEN_ES256]
+	var idx: I64 = 0
+	for idx < algs.Len() {
+		let alg = algs[idx]
+		let tok = tokens[idx]
+		match VerifyWithJwks(tok, jwks, allAsym, opts) {
+			.Ok(dec) => {
+				t.Equal(dec.header.alg.ToString(), alg.ToString())
+				t.Equal(dec.claims.sub, "user-1")
+				t.Equal(dec.claims.iss, "https://issuer.example")
+				t.Equal(dec.claims.aud.Len(), 2)
+				t.Equal(dec.claims.exp, 2000000000)
+				if alg.Equals(.ES256) {
+					t.Equal(dec.signature.Len(), 64)
+				} else {
+					t.Equal(dec.signature.Len(), 256)
+				}
+			}
+			.Err(e) => t.Fail("VerifyWithJwks ${alg.ToString()} failed: " + e)
+		}
+		// Explicit key path.
+		let key = if alg.Equals(.ES256) {
+			match jwks.FindByKid("ec-1") {
+				.Some(k) => k.key
+				.None => VerifyKey.Hmac([])
+			}
+		} else {
+			match jwks.FindByKid("rsa-1") {
+				.Some(k) => k.key
+				.None => VerifyKey.Hmac([])
+			}
+		}
+		let one: List[JwsAlg] = [alg]
+		match VerifyWithKey(tok, key, one, opts) {
+			.Ok(_) => {}
+			.Err(e) => t.Fail("VerifyWithKey ${alg.ToString()} failed: " + e)
+		}
+		// Wrong allowlist must reject.
+		let wrong: List[JwsAlg] = [if alg.Equals(.RS256) { .RS384 } else { .RS256 }]
+		if let .Ok(_) = VerifyWithKey(tok, key, wrong, opts) {
+			t.Fail("${alg.ToString()} token must be rejected when allowedAlgs excludes it")
+		}
+		idx += 1
+	}
+
+	// Every RSA/ECDSA algorithm's 1-bit signature flips and payload tampering must reject.
+	let repTokens: List[String] = tokens
+	let repAlgs: List[JwsAlg] = algs
+	var ri: I64 = 0
+	for ri < repTokens.Len() {
+		let tok = repTokens[ri]
+		let sigLen = match JwsTestSigByteLen(tok) {
+			.Ok(n) => n
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		let lastSigByte = sigLen - 1
+		match JwsTestFlipSigBit(tok, 0) {
+			.Ok(bad) => if let .Ok(_) = VerifyWithJwks(bad, jwks, allAsym, opts) {
+				t.Fail("${repAlgs[ri].ToString()} 1-bit flip at signature byte 0 must fail")
+			}
+			.Err(e) => t.Fail(e)
+		}
+		match JwsTestFlipSigBit(tok, lastSigByte) {
+			.Ok(bad) => if let .Ok(_) = VerifyWithJwks(bad, jwks, allAsym, opts) {
+				t.Fail("${repAlgs[ri].ToString()} 1-bit flip at final signature byte must fail")
+			}
+			.Err(e) => t.Fail(e)
+		}
+		match JwsTestTamperPayload(tok) {
+			.Ok(evil) => if let .Ok(_) = VerifyWithJwks(evil, jwks, allAsym, opts) {
+				t.Fail("${repAlgs[ri].ToString()} tampered payload must fail")
+			}
+			.Err(e) => t.Fail(e)
+		}
+		ri += 1
+	}
+
+	// HS256-with-RSA-public-key algorithm confusion (CVE-2015-9235) must be rejected.
+	let rsaN = match Base64UrlDecodeBytes(JWS_TEST_RSA_N_B64) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let confusionTok = SignWithHeader(Header.WithKid(.HS256, "rsa-1"), JwsTestClaims(), rsaN)
+	let allowConfusion: List[JwsAlg] = [.HS256, .RS256]
+	if let .Ok(_) = VerifyWithJwks(confusionTok, jwks, allowConfusion, opts) {
+		t.Fail("HS256 token signed with RSA public key bytes must be rejected against RSA JWKS")
+	}
+	let rsaKey = match jwks.FindByKid("rsa-1") {
+		.Some(k) => k.key
+		.None => VerifyKey.Hmac([])
+	}
+	if let .Ok(_) = VerifyWithKey(confusionTok, rsaKey, allowConfusion, opts) {
+		t.Fail("RSA VerifyKey must not verify HS256 token")
+	}
+	// HMAC key path still works for HS256 JWS tokens.
+	let hmacSecret = "a-very-strong-hmac-secret-for-jws-256"
+	let hsTok = Sign(.HS256, JwsTestClaims(), hmacSecret)
+	match VerifyWithKey(hsTok, .Hmac(StringToBytes(hmacSecret)), [.HS256], opts) {
+		.Ok(dec) => t.Equal(dec.claims.sub, "user-1")
+		.Err(e) => t.Fail("HS256 JWS via VerifyWithKey failed: " + e)
+	}
+
+	// RSA JWK alg conflict (JWK alg=RS256, token alg=RS384) must reject.
+	let rsaConflictJwks = match ParseJwkSet("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"alg\":\"RS256\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"" + JWS_TEST_RSA_E_B64 + "\"}]}") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	if let .Ok(_) = VerifyWithJwks(JWS_TEST_TOKEN_RS384, rsaConflictJwks, allAsym, opts) {
+		t.Fail("JWK alg=RS256 must reject RS384 token")
+	}
+	match VerifyWithJwks(JWS_TEST_TOKEN_RS256, rsaConflictJwks, allAsym, opts) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("matching JWK alg=RS256 should verify RS256 token: " + e)
+	}
+
+	// ECDSA P1363 signature length check: 63-byte signature must reject.
+	let esTok = JWS_TEST_TOKEN_ES256
+	var dot1: I64 = -1
+	var dot2: I64 = -1
+	var ci: I64 = 0
+	for ci < esTok.Len() {
+		if esTok.ByteAt(ci) == b'.' {
+			if dot1 < 0 {
+				dot1 = ci
+			} else if dot2 < 0 {
+				dot2 = ci
+			}
+		}
+		ci += 1
+	}
+	let esSig = match Base64UrlDecodeBytes(esTok.Slice(dot2 + 1, esTok.Len())) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let shortSig: List[U8] = []
+	var ssi: I64 = 0
+	for ssi < 63 {
+		shortSig.Push(esSig[ssi])
+		ssi += 1
+	}
+	let shortEsTok = esTok.Slice(0, dot2 + 1) + Base64UrlEncodeBytes(shortSig)
+	if let .Ok(_) = VerifyWithJwks(shortEsTok, jwks, allAsym, opts) {
+		t.Fail("63-byte ES256 signature must be rejected")
+	}
+
+	// Header decode of RSA token and crit rejection.
+	match DecodeJwsHeader(JWS_TEST_TOKEN_RS256) {
+		.Ok(h) => {
+			t.Equal(h.alg.ToString(), "RS256")
+			t.Equal(h.kid, "rsa-1")
+		}
+		.Err(e) => t.Fail("DecodeJwsHeader RS256 failed: " + e)
+	}
+}
+
+@Test
+fun TestStressEdDsaBatchAndTamper(t: ^testing.Test) {
+	let seed = JwsTestHex(t, JWS_TEST_ED_SEED_HEX)
+	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
+		.Ok(k) => k
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let opts = JwsVerifyOptions{ issuer: "https://issuer.example"; nowUnixSec: 1950000000 }
+	let allowed: List[JwsAlg] = [.EdDSA]
+	var good: I64 = 0
+	var rejected: I64 = 0
+	var i: I64 = 0
+	for i < 60 {
+		var claims = JwsTestClaims()
+		claims.sub = "batch-user-" + I64ToString(i)
+		claims.jti = "jti-" + I64ToString(i)
+		let tok = match SignEdDsa(claims, seed, "ed-1") {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail(e)
+				return
+			}
+		}
+		match VerifyWithKey(tok, .Ed25519Pub(kp.publicKey), allowed, opts) {
+			.Ok(dec) => {
+				if dec.claims.sub == "batch-user-" + I64ToString(i) {
+					good += 1
+				}
+			}
+			.Err(e) => t.Fail("batch EdDSA verify failed: " + e)
+		}
+		if i % 6 == 0 {
+			match JwsTestFlipSigBit(tok, i % 64) {
+				.Ok(bad) => {
+					if let .Err(_) = VerifyWithKey(bad, .Ed25519Pub(kp.publicKey), allowed, opts) {
+						rejected += 1
+					}
+				}
+				.Err(e) => t.Fail(e)
+			}
+		}
+		i += 1
+	}
+	t.Equal(good, 60)
+	t.Equal(rejected, 10)
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestConcurrentSharedJwksVerifyRace(t: ^testing.Test) {
+	let seed = JwsTestHex(t, JWS_TEST_ED_SEED_HEX)
+	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
+		.Ok(k) => k
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let jwks = match ParseJwkSet(JwsTestJwksJson()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let opts = JwsVerifyOptions{
+		issuer: "https://issuer.example"
+		audience: "api"
+		nowUnixSec: 1950000000
+	}
+	let allAsym: List[JwsAlg] = [.EdDSA, .ES256, .RS256, .RS384, .RS512, .PS256, .PS384, .PS512]
+	let edTok = match SignEdDsa(JwsTestClaims(), seed, "ed-1") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			return
+		}
+	}
+	let workers = 8
+	let perWorker = 2
+	let tasks: List[Task[I64]] = []
+	var w: I64 = 0
+	for w < workers {
+		let j = jwks
+		let et = edTok
+		let rs = JWS_TEST_TOKEN_RS256
+		let o = opts
+		let algs = allAsym
+		tasks.Push(spawn {
+			var failures: I64 = 0
+			var i: I64 = 0
+			for i < perWorker {
+				match VerifyWithJwks(et, j, algs, o) {
+					.Ok(_) => {}
+					.Err(_) => {
+						failures += 1
+					}
+				}
+				match VerifyWithJwks(rs, j, algs, o) {
+					.Ok(_) => {}
+					.Err(_) => {
+						failures += 1
+					}
+				}
+				i += 1
+			}
+			failures
+		})
+		w += 1
+	}
+	var totalFailures: I64 = 0
+	for task in tasks {
+		totalFailures += task.Join()
+	}
+	t.Equal(totalFailures, 0)
+	t.Assert(kp.publicKey.Len() == 32)
+}
