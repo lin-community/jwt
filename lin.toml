@@ -1,6 +1,6 @@
 [package]
 name = "jwt"
-version = "0.1.6"
+version = "0.1.7"
 lin = ">=0.20.0"
 entry = "src"
 description = "Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS256/HS384/HS512), claims validation, and Bearer helpers."

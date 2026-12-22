@@ -4,7 +4,7 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (`HS2
 
 ## Features
 
-- **Pure-Lin Shared HMAC Core**: Reuses `lin-community/hmac` 0.1.2 for byte-safe FIPS 180-4 SHA-256 / SHA-384 / SHA-512 and RFC 2104 HMAC (`HS256`, `HS384`, `HS512`) with no FFI. Signing and verification stream the JWS signing input through `hmac.HmacHasher` (precomputed inner/outer pad states, no local ipad/opad), then compare tags with constant-time `EqualBytes`.
+- **Pure-Lin Shared HMAC Core**: Reuses `lin-community/hmac` 0.1.4 for byte-safe FIPS 180-4 SHA-256 / SHA-384 / SHA-512 and RFC 2104 HMAC (`HS256`, `HS384`, `HS512`) with no FFI. Signing and verification stream the JWS signing input through `hmac.HmacHasher` (precomputed inner/outer pad states, no local ipad/opad), then compare tags with constant-time `EqualBytes`.
 - **Algorithm-Confusion Protection**: `Alg` strictly models `HS256`, `HS384`, and `HS512`—explicitly rejecting `"alg": "none"` (case-insensitively), unsupported algorithms, critical header extensions (`"crit"`), duplicate JSON keys, and empty or mismatched `allowedAlgs`.
 - **Constant-Time Signature Verification**: Authenticates the raw JWS signing input (`<header>.<payload>`) in constant time via `EqualBytes` before parsing untrusted payload claims.
 - **RFC 7519 Claims & Clock-Skew Validation**: Supports `iss`, `sub`, `aud` (seamlessly parsing both single JSON string `"app"` and JSON string array `["app1", "app2"]` per RFC 7519 §4.1.3), `exp`, `nbf`, `iat`, `jti`, `leewaySec`, deterministic `nowUnixSec` injection, and typed custom claims (`WithStr` / `WithInt` / `WithBool` / `WithJson`, `Set*`, `Get*`). For many custom claims, `ClaimsBuilder` builds them in O(k) instead of repeatedly copying the claims map.
@@ -16,7 +16,7 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (`HS2
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.1.5"
+"lin-community/jwt" = "0.1.7"
 ```
 
 ```bash
