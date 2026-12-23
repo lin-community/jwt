@@ -466,7 +466,7 @@ fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
 		if ki > 0 {
 			sb.Append(",")
 		}
-		sb.Append("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k" + I64ToString(ki) + "\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}")
+		sb.Append("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k" + ki.ToString() + "\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}")
 		ki += 1
 	}
 	sb.Append("]}")
@@ -672,8 +672,8 @@ fun TestStressEdDsaBatchAndTamper(t: ^testing.Test) {
 	var i: I64 = 0
 	for i < 60 {
 		var claims = JwsTestClaims()
-		claims.sub = "batch-user-" + I64ToString(i)
-		claims.jti = "jti-" + I64ToString(i)
+		claims.sub = "batch-user-" + i.ToString()
+		claims.jti = "jti-" + i.ToString()
 		let tok = match SignEdDsa(claims, seed, "ed-1") {
 			.Ok(v) => v
 			.Err(e) => {
@@ -683,7 +683,7 @@ fun TestStressEdDsaBatchAndTamper(t: ^testing.Test) {
 		}
 		match VerifyWithKey(tok, .Ed25519Pub(kp.publicKey), allowed, opts) {
 			.Ok(dec) => {
-				if dec.claims.sub == "batch-user-" + I64ToString(i) {
+				if dec.claims.sub == "batch-user-" + i.ToString() {
 					good += 1
 				}
 			}

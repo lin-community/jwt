@@ -108,7 +108,7 @@ fun BenchJwks16Json() -> String {
 		if i > 0 {
 			sb.Append(",")
 		}
-		sb.Append("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-" + I64ToString(i) + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + BENCH_ED_XS[i] + "\"}")
+		sb.Append("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-" + i.ToString() + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + BENCH_ED_XS[i] + "\"}")
 		i += 1
 	}
 	sb.Append("]}")
