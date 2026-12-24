@@ -1,6 +1,6 @@
 [package]
 name = "jwt"
-version = "0.3.0"
+version = "0.3.1"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin RFC 7519/7515/7517 JWT/JWS signing and verification (HS256/384/512, EdDSA, ES256, RS256/384/512, PS256/384/512), JWKS parsing, claims validation, and Bearer helpers."
@@ -8,6 +8,6 @@ description_zh = "纯 Lin 实现的 RFC 7519/7515/7517 JWT/JWS 签发与验签�
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/hmac" = "^0.1.4"
+"lin-community/hmac" = ">=0.1.4"
 "lin-community/crypto" = ">=0.1.7"
 "lin-community/tls" = ">=0.2.0"

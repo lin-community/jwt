@@ -1,0 +1,130 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS256/HS384/HS512),
+- `pub fun ClaimsBuilder.New() -> ClaimsBuilder` — Creates an empty `ClaimsBuilder`.
+- `pub fun ClaimsBuilder.From(base: Claims) -> ClaimsBuilder` — Creates a `ClaimsBuilder` pre-populated with an independent copy of `base`.
+- `pub fun ClaimsBuilder.SetIss(var self, value: String)` — Sets the `iss` claim.
+- `pub fun ClaimsBuilder.SetSub(var self, value: String)` — Sets the `sub` claim.
+- `pub fun ClaimsBuilder.SetAud(var self, values: List[String])` — Sets the `aud` claim list.
+- `pub fun ClaimsBuilder.SetExp(var self, value: I64)` — Sets the `exp` claim.
+- `pub fun ClaimsBuilder.SetNbf(var self, value: I64)` — Sets the `nbf` claim.
+- `pub fun ClaimsBuilder.SetIat(var self, value: I64)` — Sets the `iat` claim.
+- `pub fun ClaimsBuilder.SetJti(var self, value: String)` — Sets the `jti` claim.
+- `pub fun ClaimsBuilder.SetStr(var self, key: String, val: String)` — Sets custom string claim `key = val`.
+- `pub fun ClaimsBuilder.SetInt(var self, key: String, val: I64)` — Sets custom integer claim `key = val`.
+- `pub fun ClaimsBuilder.SetBool(var self, key: String, val: Bool)` — Sets custom boolean claim `key = val`.
+- `pub fun ClaimsBuilder.SetJson(var self, key: String, val: json.JsonValue)` — Sets arbitrary JSON custom claim `key = val`.
+- `pub fun ClaimsBuilder.Build(self) -> Claims` — Builds an independent `Claims` snapshot of the current builder state.
+- `pub struct DecodedToken { pub header: Header pub claims: Claims pub rawHeader: String pub rawPayload: String pub signature: List[U8] pub hasExp: Bool pub hasNbf: Bool pub hasIat: Bool pub hasIss: Bool pub hasSub: Bool pub hasAud: Bool }` — Decoded JWT components returned by `Verify` and `DecodeUnverified`.
+- `pub struct VerifyOptions { pub allowedAlgs: List[Alg] pub issuer: String pub audience: String pub subject: String pub leewaySec: I64 pub nowUnixSec: I64 pub validateTime: Bool pub minKeyBytes: I64 }` — Verification and claim-validation options for `Verify` and `VerifyBytes`.
+- `pub fun VerifyOptions.New(allowedAlgs: List[Alg]) -> VerifyOptions` — Creates `VerifyOptions` permitting `allowedAlgs`.
+- `pub fun VerifyOptions.ForAlg(alg: Alg) -> VerifyOptions` — Creates `VerifyOptions` permitting only `alg`.
+- `pub fun VerifyOptions.Hs256() -> VerifyOptions` — Creates `VerifyOptions` permitting only `Alg.HS256`.
+- `pub fun VerifyOptions.Hs256WithMinKeyBytes(minKeyBytes: I64) -> VerifyOptions` — Creates `VerifyOptions` permitting only `Alg.HS256` and requiring at least
+- `pub struct SignOptions { pub minKeyBytes: I64 }` — Options for the fallible signing helpers (`SignWithOptions`, `SignBytesWithOptions`,
+- `pub fun SignOptions.Default() -> SignOptions` — Creates `SignOptions` with default `minKeyBytes = 0` (unrestricted).
+- `pub fun SignOptions.WithMinKeyBytes(minKeyBytes: I64) -> SignOptions` — Creates `SignOptions` requiring at least `minKeyBytes` bytes of raw HMAC key material.
+- `pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) -> String` — Signs `claims` with `header` and raw `secretBytes`, returning a compact JWS (`header.payload.signature`).
+- `pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> Result[String,String]` — Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
+- `pub fun SignBytes(alg: Alg, claims: Claims, secretBytes: List[U8]) -> String` — Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes`.
+- `pub fun SignBytesWithOptions(alg: Alg, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> Result[String,String]` — Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes` under `opts`,
+- `pub fun Sign(alg: Alg, claims: Claims, secret: String) -> String` — Signs `claims` using `alg` (`typ = "JWT"`) and `secret`.
+- `pub fun SignWithOptions(alg: Alg, claims: Claims, secret: String, opts: SignOptions) -> Result[String,String]` — Signs `claims` using `alg` (`typ = "JWT"`) and `secret` under `opts`,
+- `pub fun DecodeUnverified(token: String) -> Result[DecodedToken,String]` — Decodes a compact JWT **without verifying its signature or validating time/identity claims**.
+- `pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -> Result[DecodedToken,String]` — Verifies `token` against raw `secretBytes` and `opts`:
+- `pub fun Verify(token: String, secret: String, opts: VerifyOptions) -> Result[DecodedToken,String]` — Verifies `token` against `secret` and `opts` in constant time and validates configured claims.
+- `pub fun VerifyHs256(token: String, secret: String) -> Result[Claims,String]` — Convenience helper that verifies an `HS256` JWT against `secret` (enforcing `exp` and `nbf`
+- `pub fun ExtractBearer(authHeader: String) -> Result[String,String]` — Extracts the token from an HTTP `Authorization: Bearer <token>` header value
+- `pub fun NowUnixSec() -> I64` — Returns the current system wall-clock Unix epoch timestamp in seconds (UTC).
+- `pub fun StringToBytes(s: String) -> List[U8]` — Converts the raw bytes of `s` into a `List[U8]` with a single exact-size copy.
+- `pub fun BytesToString(bytes: List[U8]) -> String` — Builds a `String` from raw `bytes` (preserving embedded NUL and non-UTF8 bytes).
+- `pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool` — Compares two byte slices in constant time without early-exit branches on byte differences.
+- `pub fun Base64UrlEncodeBytes(data: List[U8]) -> String` — Encodes raw `data` bytes as unpadded RFC 4648 §5 URL-safe Base64 (`-` and `_`).
+- `pub fun Base64UrlEncode(s: String) -> String` — Encodes `s` as unpadded RFC 4648 §5 URL-safe Base64 (`-` and `_`).
+- `pub fun Base64UrlDecodeBytes(s: String) -> Result[List[U8],String]` — Strictly decodes an unpadded RFC 4648 §5 Base64URL string into raw bytes,
+- `pub fun Base64UrlDecode(s: String) -> Result[String,String]` — Strictly decodes an unpadded RFC 4648 §5 Base64URL string into a `String`.
+- `pub enum Alg { HS256 HS384 HS512 }` — Supported JWS HMAC signing algorithms (RFC 7518 §3.2).
+- `pub fun ParseAlg(name: String) -> Result[Alg,String]` — Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively)
+- `pub fun Alg.Parse(name: String) -> Result[Alg,String]` — Parses a JWS `"alg"` string into an `Alg`.
+- `pub fun Alg.Equals(self, other: Alg) -> Bool` — Returns `true` if `self` and `other` denote the same algorithm.
+- `pub fun Alg.MacSize(self) -> I64` — Returns the raw HMAC tag size in bytes (`32` for HS256, `48` for HS384, `64` for HS512).
+- `pub fun Alg.Eq(self, other: Alg) -> Bool`
+- `pub fun Alg.ToString(self) -> String` — Returns the canonical RFC 7518 algorithm identifier (`"HS256"`, `"HS384"`, or `"HS512"`).
+- `pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8]` — Computes the byte-safe RFC 2104 HMAC digest for `alg` over `msg` using `key`.
+- `pub struct Header { pub alg: Alg pub typ: String pub kid: String }` — RFC 7515 / RFC 7519 JOSE Header for a JWT.
+- `pub fun Header.New(alg: Alg) -> Header` — Creates a standard JWT header (`typ = "JWT"`) for `alg`.
+- `pub fun Header.WithKid(alg: Alg, kid: String) -> Header` — Creates a standard JWT header (`typ = "JWT"`) for `alg` with key ID `kid`.
+- `pub struct Claims { pub iss: String pub sub: String pub aud: List[String] pub exp: I64 pub nbf: I64 pub iat: I64 pub jti: String pub extra: Map[String,json.JsonValue] }` — RFC 7519 JWT Claims Set (registered claims + typed custom `extra` claims).
+- `pub fun Claims.New() -> Claims` — Creates an empty `Claims` set.
+- `pub fun Claims.HasAudience(self, target: String) -> Bool` — Returns `true` if `aud` contains an exact case-sensitive match for `target`.
+- `pub fun Claims.HasClaim(self, key: String) -> Bool` — Returns `true` if custom claim `key` exists in `extra`.
+- `pub fun Claims.SetStr(var self, key: String, val: String)` — Sets custom string claim `key` in `extra`.
+- `pub fun Claims.SetInt(var self, key: String, val: I64)` — Sets custom integer claim `key` in `extra`.
+- `pub fun Claims.SetBool(var self, key: String, val: Bool)` — Sets custom boolean claim `key` in `extra`.
+- `pub fun Claims.SetJson(var self, key: String, val: json.JsonValue)` — Sets arbitrary JSON custom claim `key` in `extra`.
+- `pub fun Claims.WithStr(self, key: String, val: String) -> Claims` — Fluent helper returning a new `Claims` copy with custom string claim `key = val`.
+- `pub fun Claims.WithInt(self, key: String, val: I64) -> Claims` — Fluent helper returning a new `Claims` copy with custom integer claim `key = val`.
+- `pub fun Claims.WithBool(self, key: String, val: Bool) -> Claims` — Fluent helper returning a new `Claims` copy with custom boolean claim `key = val`.
+- `pub fun Claims.WithJson(self, key: String, val: json.JsonValue) -> Claims` — Fluent helper returning a new `Claims` copy with custom JSON claim `key = val`.
+- `pub fun Claims.GetStr(self, key: String) -> Option[String]` — Reads custom string claim `key` from `extra`, returning `.None` if absent or not a string.
+- `pub fun Claims.GetStrOr(self, key: String, fallback: String) -> String` — Reads custom string claim `key` from `extra`, or returns `fallback` if absent/non-string.
+- `pub fun Claims.GetInt(self, key: String) -> Option[I64]` — Reads custom integer claim `key` from `extra`, returning `.None` if absent or not an integer.
+- `pub fun Claims.GetIntOr(self, key: String, fallback: I64) -> I64` — Reads custom integer claim `key` from `extra`, or returns `fallback` if absent/non-integer.
+- `pub fun Claims.GetBool(self, key: String) -> Option[Bool]` — Reads custom boolean claim `key` from `extra`, returning `.None` if absent or not a boolean.
+- `pub fun Claims.GetBoolOr(self, key: String, fallback: Bool) -> Bool` — Reads custom boolean claim `key` from `extra`, or returns `fallback` if absent/non-boolean.
+- `pub fun Claims.GetJson(self, key: String) -> Option[json.JsonValue]` — Reads raw JSON custom claim `key` from `extra`.
+- `pub struct ClaimsBuilder { /* private fields */ }` — Mutable builder for `Claims` that supports adding many custom claims in O(k)
+- `pub struct JwsLimits { pub maxTokenBytes: I64 pub maxJwksBytes: I64 pub maxJwksKeys: I64 }` — Allocation limits for JWS token and JWKS parsing.
+- `pub fun JwsLimits.Default() -> JwsLimits` — Returns the default limits (`maxTokenBytes = 16 KiB`, `maxJwksBytes = 256 KiB`, `maxJwksKeys = 128`).
+- `pub struct Jwk { pub kty: String pub kid: String pub alg: String pub keyUse: String pub crv: String pub key: VerifyKey }` — Parsed public JSON Web Key (RFC 7517).
+- `pub fun Jwk.Kty(self) -> String` — Returns the key type (`"OKP"`, `"EC"`, or `"RSA"`).
+- `pub fun Jwk.Kid(self) -> String` — Returns the key ID (`kid`), or `""` when omitted.
+- `pub fun Jwk.Alg(self) -> String` — Returns the JWK `alg` constraint, or `""` when omitted.
+- `pub fun Jwk.Use(self) -> String` — Returns the JWK `use` value (`"sig"` or `""` when omitted).
+- `pub fun Jwk.Crv(self) -> String` — Returns the curve name for `OKP`/`EC` keys, or `""` for `RSA`.
+- `pub fun Jwk.Key(self) -> VerifyKey` — Returns the parsed public verification key.
+- `pub fun Jwk.KeyType(self) -> String` — Returns the algorithm family name (`"OKP"`, `"EC"`, or `"RSA"`).
+- `pub struct JwkSet { pub keys: List[Jwk] }` — Parsed RFC 7517 JWK Set (`{"keys":[...]}`).
+- `pub fun JwkSet.New() -> JwkSet` — Creates an empty `JwkSet`.
+- `pub fun JwkSet.Len(self) -> I64` — Returns the number of keys in the set.
+- `pub fun JwkSet.Add(var self, jwk: Jwk)` — Appends `jwk` to the set.
+- `pub fun JwkSet.FindByKid(self, kid: String) -> Option[Jwk]` — Finds the first key whose `kid` exactly equals `kid`.
+- `pub fun JwkSet.Find(self, kid: String) -> Option[Jwk]` — Alias for `FindByKid`.
+- `pub fun ParseJwkSet(jsonStr: String) -> Result[JwkSet,String]` — Parses an RFC 7517 JWK Set JSON string using default `JwsLimits`.
+- `pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> Result[JwkSet,String]` — Parses an RFC 7517 JWK Set JSON string with explicit `JwsLimits`.
+- `pub enum JwsAlg { HS256 HS384 HS512 EdDSA ES256 RS256 RS384 RS512 PS256 PS384 PS512 }` — Supported JWS signing algorithms (RFC 7518).
+- `pub fun ParseJwsAlg(name: String) -> Result[JwsAlg,String]` — Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively),
+- `pub fun JwsAlg.Parse(name: String) -> Result[JwsAlg,String]` — Parses a JWS `"alg"` string into a `JwsAlg`.
+- `pub fun JwsAlg.Equals(self, other: JwsAlg) -> Bool` — Returns `true` if `self` and `other` denote the same algorithm.
+- `pub fun JwsAlg.IsHmac(self) -> Bool` — Returns `true` for HMAC algorithms (`HS256`/`HS384`/`HS512`).
+- `pub fun JwsAlg.IsRsa(self) -> Bool` — Returns `true` for RSA algorithms (`RS*` and `PS*`).
+- `pub fun JwsAlg.SignatureSize(self) -> I64` — Returns the expected raw signature byte length for fixed-size algorithms
+- `pub fun JwsAlg.Eq(self, other: JwsAlg) -> Bool`
+- `pub fun JwsAlg.ToString(self) -> String` — Returns the canonical RFC 7518 algorithm identifier.
+- `pub enum VerifyKey { Hmac(List[U8]) Ed25519Pub(List[U8]) EcdsaP256Pub(List[U8]) RsaPub(tls.RsaPublicKey) }` — Public verification key bound to an algorithm family.
+- `pub struct JwsHeader { pub alg: JwsAlg pub typ: String pub kid: String }` — RFC 7515 JOSE Header decoded into typed `JwsAlg`.
+- `pub fun JwsHeader.New(alg: JwsAlg) -> JwsHeader` — Creates a standard JWS header (`typ = "JWT"`) for `alg`.
+- `pub fun JwsHeader.WithKid(alg: JwsAlg, kid: String) -> JwsHeader` — Creates a standard JWS header (`typ = "JWT"`) for `alg` with key ID `kid`.
+- `pub struct JwsDecodedToken { pub header: JwsHeader pub claims: Claims pub rawHeader: String pub rawPayload: String pub signature: List[U8] pub hasExp: Bool pub hasNbf: Bool pub hasIat: Bool pub hasIss: Bool pub hasSub: Bool pub hasAud: Bool }` — Decoded JWS token returned by `VerifyWithKey` and `VerifyWithJwks`.
+- `pub struct JwsVerifyOptions { pub issuer: String pub audience: String pub subject: String pub leewaySec: I64 pub nowUnixSec: I64 pub validateTime: Bool pub maxTokenBytes: I64 pub minKeyBytes: I64 }` — Verification and claim-validation options for `VerifyWithKey` / `VerifyWithJwks`.
+- `pub fun JwsVerifyOptions.Default() -> JwsVerifyOptions` — Returns default verification options (`maxTokenBytes = 16 KiB`, time validation on).
+- `pub fun DecodeJwsHeader(token: String) -> Result[JwsHeader,String]` — Decodes only the JWS header of `token` without verifying its signature.
+- `pub fun DecodeJwsHeaderWithLimits(token: String, maxTokenBytes: I64) -> Result[JwsHeader,String]` — Decodes only the JWS header of `token` with an explicit `maxTokenBytes` limit.
+- `pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> Result[String,String]` — Signs `claims` with Ed25519 (`alg = "EdDSA"`) using a 32-byte `seed32` and optional `kid`.
+- `pub fun VerifyWithKey(token: String, key: VerifyKey, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> Result[JwsDecodedToken,String]` — Verifies `token` against an explicit `VerifyKey` and non-empty `allowedAlgs` allowlist.
+- `pub fun VerifyWithJwks(token: String, jwks: JwkSet, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> Result[JwsDecodedToken,String]` — Verifies `token` by selecting a key from `jwks` using the token header `kid`.
+

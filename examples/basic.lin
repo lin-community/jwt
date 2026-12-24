@@ -1,0 +1,10 @@
+import jwt
+
+pub fun Main() -> I64 {
+	var builder = jwt.ClaimsBuilder.New()
+	builder.SetSub("alice")
+	let claims = builder.Build()
+	let token = jwt.Sign(.HS256, claims, "demo-secret-key-at-least-32-bytes!!")
+	Println("jwt len=" + token.Len().ToString())
+	0
+}
