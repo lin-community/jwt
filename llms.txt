@@ -39,27 +39,27 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS25
 - `pub fun SignOptions.Default() -> SignOptions` — Creates `SignOptions` with default `minKeyBytes = 0` (unrestricted).
 - `pub fun SignOptions.WithMinKeyBytes(minKeyBytes: I64) -> SignOptions` — Creates `SignOptions` requiring at least `minKeyBytes` bytes of raw HMAC key material.
 - `pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) -> String` — Signs `claims` with `header` and raw `secretBytes`, returning a compact JWS (`header.payload.signature`).
-- `pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> Result[String,String]` — Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
+- `pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> Result[String,JwtError]` — Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
 - `pub fun SignBytes(alg: Alg, claims: Claims, secretBytes: List[U8]) -> String` — Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes`.
-- `pub fun SignBytesWithOptions(alg: Alg, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> Result[String,String]` — Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes` under `opts`,
+- `pub fun SignBytesWithOptions(alg: Alg, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> Result[String,JwtError]` — Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes` under `opts`,
 - `pub fun Sign(alg: Alg, claims: Claims, secret: String) -> String` — Signs `claims` using `alg` (`typ = "JWT"`) and `secret`.
-- `pub fun SignWithOptions(alg: Alg, claims: Claims, secret: String, opts: SignOptions) -> Result[String,String]` — Signs `claims` using `alg` (`typ = "JWT"`) and `secret` under `opts`,
-- `pub fun DecodeUnverified(token: String) -> Result[DecodedToken,String]` — Decodes a compact JWT **without verifying its signature or validating time/identity claims**.
-- `pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -> Result[DecodedToken,String]` — Verifies `token` against raw `secretBytes` and `opts`:
-- `pub fun Verify(token: String, secret: String, opts: VerifyOptions) -> Result[DecodedToken,String]` — Verifies `token` against `secret` and `opts` in constant time and validates configured claims.
-- `pub fun VerifyHs256(token: String, secret: String) -> Result[Claims,String]` — Convenience helper that verifies an `HS256` JWT against `secret` (enforcing `exp` and `nbf`
-- `pub fun ExtractBearer(authHeader: String) -> Result[String,String]` — Extracts the token from an HTTP `Authorization: Bearer <token>` header value
+- `pub fun SignWithOptions(alg: Alg, claims: Claims, secret: String, opts: SignOptions) -> Result[String,JwtError]` — Signs `claims` using `alg` (`typ = "JWT"`) and `secret` under `opts`,
+- `pub fun DecodeUnverified(token: String) -> Result[DecodedToken,JwtError]` — Decodes a compact JWT **without verifying its signature or validating time/identity claims**.
+- `pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -> Result[DecodedToken,JwtError]` — Verifies `token` against raw `secretBytes` and `opts`:
+- `pub fun Verify(token: String, secret: String, opts: VerifyOptions) -> Result[DecodedToken,JwtError]` — Verifies `token` against `secret` and `opts` in constant time and validates configured claims.
+- `pub fun VerifyHs256(token: String, secret: String) -> Result[Claims,JwtError]` — Convenience helper that verifies an `HS256` JWT against `secret` (enforcing `exp` and `nbf`
+- `pub fun ExtractBearer(authHeader: String) -> Result[String,JwtError]` — Extracts the token from an HTTP `Authorization: Bearer <token>` header value
 - `pub fun NowUnixSec() -> I64` — Returns the current system wall-clock Unix epoch timestamp in seconds (UTC).
 - `pub fun StringToBytes(s: String) -> List[U8]` — Converts the raw bytes of `s` into a `List[U8]` with a single exact-size copy.
 - `pub fun BytesToString(bytes: List[U8]) -> String` — Builds a `String` from raw `bytes` (preserving embedded NUL and non-UTF8 bytes).
 - `pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool` — Compares two byte slices in constant time without early-exit branches on byte differences.
 - `pub fun Base64UrlEncodeBytes(data: List[U8]) -> String` — Encodes raw `data` bytes as unpadded RFC 4648 §5 URL-safe Base64 (`-` and `_`).
 - `pub fun Base64UrlEncode(s: String) -> String` — Encodes `s` as unpadded RFC 4648 §5 URL-safe Base64 (`-` and `_`).
-- `pub fun Base64UrlDecodeBytes(s: String) -> Result[List[U8],String]` — Strictly decodes an unpadded RFC 4648 §5 Base64URL string into raw bytes,
-- `pub fun Base64UrlDecode(s: String) -> Result[String,String]` — Strictly decodes an unpadded RFC 4648 §5 Base64URL string into a `String`.
+- `pub fun Base64UrlDecodeBytes(s: String) -> Result[List[U8],JwtError]` — Strictly decodes an unpadded RFC 4648 §5 Base64URL string into raw bytes,
+- `pub fun Base64UrlDecode(s: String) -> Result[String,JwtError]` — Strictly decodes an unpadded RFC 4648 §5 Base64URL string into a `String`.
 - `pub enum Alg { HS256 HS384 HS512 }` — Supported JWS HMAC signing algorithms (RFC 7518 §3.2).
-- `pub fun ParseAlg(name: String) -> Result[Alg,String]` — Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively)
-- `pub fun Alg.Parse(name: String) -> Result[Alg,String]` — Parses a JWS `"alg"` string into an `Alg`.
+- `pub fun ParseAlg(name: String) -> Result[Alg,JwtError]` — Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively)
+- `pub fun Alg.Parse(name: String) -> Result[Alg,JwtError]` — Parses a JWS `"alg"` string into an `Alg`.
 - `pub fun Alg.Equals(self, other: Alg) -> Bool` — Returns `true` if `self` and `other` denote the same algorithm.
 - `pub fun Alg.MacSize(self) -> I64` — Returns the raw HMAC tag size in bytes (`32` for HS256, `48` for HS384, `64` for HS512).
 - `pub fun Alg.Eq(self, other: Alg) -> Bool`
@@ -88,6 +88,13 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS25
 - `pub fun Claims.GetBoolOr(self, key: String, fallback: Bool) -> Bool` — Reads custom boolean claim `key` from `extra`, or returns `fallback` if absent/non-boolean.
 - `pub fun Claims.GetJson(self, key: String) -> Option[json.JsonValue]` — Reads raw JSON custom claim `key` from `extra`.
 - `pub struct ClaimsBuilder { /* private fields */ }` — Mutable builder for `Claims` that supports adding many custom claims in O(k)
+- `pub enum JwtErrorKind { InvalidInput InvalidConfig InvalidFormat InvalidAlgorithm InvalidKey InvalidSignature InvalidClaims Expired NotBefore LimitExceeded }` — Categorizes errors returned by JWT/JWS/JWK parsing, signing, verification, and Bearer extraction.
+- `pub fun JwtErrorKind.Eq(self, other: JwtErrorKind) -> Bool`
+- `pub fun JwtErrorKind.ToString(self) -> String`
+- `pub struct JwtError { pub kind: JwtErrorKind pub message: String }` — Structured error returned by fallible `jwt` APIs.
+- `pub fun JwtError.New(kind: JwtErrorKind, message: String) -> JwtError`
+- `pub fun JwtError.Eq(self, other: JwtError) -> Bool`
+- `pub fun JwtError.ToString(self) -> String`
 - `pub struct JwsLimits { pub maxTokenBytes: I64 pub maxJwksBytes: I64 pub maxJwksKeys: I64 }` — Allocation limits for JWS token and JWKS parsing.
 - `pub fun JwsLimits.Default() -> JwsLimits` — Returns the default limits (`maxTokenBytes = 16 KiB`, `maxJwksBytes = 256 KiB`, `maxJwksKeys = 128`).
 - `pub struct Jwk { pub kty: String pub kid: String pub alg: String pub keyUse: String pub crv: String pub key: VerifyKey }` — Parsed public JSON Web Key (RFC 7517).
@@ -104,11 +111,11 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS25
 - `pub fun JwkSet.Add(var self, jwk: Jwk)` — Appends `jwk` to the set.
 - `pub fun JwkSet.FindByKid(self, kid: String) -> Option[Jwk]` — Finds the first key whose `kid` exactly equals `kid`.
 - `pub fun JwkSet.Find(self, kid: String) -> Option[Jwk]` — Alias for `FindByKid`.
-- `pub fun ParseJwkSet(jsonStr: String) -> Result[JwkSet,String]` — Parses an RFC 7517 JWK Set JSON string using default `JwsLimits`.
-- `pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> Result[JwkSet,String]` — Parses an RFC 7517 JWK Set JSON string with explicit `JwsLimits`.
+- `pub fun ParseJwkSet(jsonStr: String) -> Result[JwkSet,JwtError]` — Parses an RFC 7517 JWK Set JSON string using default `JwsLimits`.
+- `pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> Result[JwkSet,JwtError]` — Parses an RFC 7517 JWK Set JSON string with explicit `JwsLimits`.
 - `pub enum JwsAlg { HS256 HS384 HS512 EdDSA ES256 RS256 RS384 RS512 PS256 PS384 PS512 }` — Supported JWS signing algorithms (RFC 7518).
-- `pub fun ParseJwsAlg(name: String) -> Result[JwsAlg,String]` — Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively),
-- `pub fun JwsAlg.Parse(name: String) -> Result[JwsAlg,String]` — Parses a JWS `"alg"` string into a `JwsAlg`.
+- `pub fun ParseJwsAlg(name: String) -> Result[JwsAlg,JwtError]` — Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively),
+- `pub fun JwsAlg.Parse(name: String) -> Result[JwsAlg,JwtError]` — Parses a JWS `"alg"` string into a `JwsAlg`.
 - `pub fun JwsAlg.Equals(self, other: JwsAlg) -> Bool` — Returns `true` if `self` and `other` denote the same algorithm.
 - `pub fun JwsAlg.IsHmac(self) -> Bool` — Returns `true` for HMAC algorithms (`HS256`/`HS384`/`HS512`).
 - `pub fun JwsAlg.IsRsa(self) -> Bool` — Returns `true` for RSA algorithms (`RS*` and `PS*`).
@@ -122,9 +129,9 @@ Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS25
 - `pub struct JwsDecodedToken { pub header: JwsHeader pub claims: Claims pub rawHeader: String pub rawPayload: String pub signature: List[U8] pub hasExp: Bool pub hasNbf: Bool pub hasIat: Bool pub hasIss: Bool pub hasSub: Bool pub hasAud: Bool }` — Decoded JWS token returned by `VerifyWithKey` and `VerifyWithJwks`.
 - `pub struct JwsVerifyOptions { pub issuer: String pub audience: String pub subject: String pub leewaySec: I64 pub nowUnixSec: I64 pub validateTime: Bool pub maxTokenBytes: I64 pub minKeyBytes: I64 }` — Verification and claim-validation options for `VerifyWithKey` / `VerifyWithJwks`.
 - `pub fun JwsVerifyOptions.Default() -> JwsVerifyOptions` — Returns default verification options (`maxTokenBytes = 16 KiB`, time validation on).
-- `pub fun DecodeJwsHeader(token: String) -> Result[JwsHeader,String]` — Decodes only the JWS header of `token` without verifying its signature.
-- `pub fun DecodeJwsHeaderWithLimits(token: String, maxTokenBytes: I64) -> Result[JwsHeader,String]` — Decodes only the JWS header of `token` with an explicit `maxTokenBytes` limit.
-- `pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> Result[String,String]` — Signs `claims` with Ed25519 (`alg = "EdDSA"`) using a 32-byte `seed32` and optional `kid`.
-- `pub fun VerifyWithKey(token: String, key: VerifyKey, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> Result[JwsDecodedToken,String]` — Verifies `token` against an explicit `VerifyKey` and non-empty `allowedAlgs` allowlist.
-- `pub fun VerifyWithJwks(token: String, jwks: JwkSet, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> Result[JwsDecodedToken,String]` — Verifies `token` by selecting a key from `jwks` using the token header `kid`.
+- `pub fun DecodeJwsHeader(token: String) -> Result[JwsHeader,JwtError]` — Decodes only the JWS header of `token` without verifying its signature.
+- `pub fun DecodeJwsHeaderWithLimits(token: String, maxTokenBytes: I64) -> Result[JwsHeader,JwtError]` — Decodes only the JWS header of `token` with an explicit `maxTokenBytes` limit.
+- `pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> Result[String,JwtError]` — Signs `claims` with Ed25519 (`alg = "EdDSA"`) using a 32-byte `seed32` and optional `kid`.
+- `pub fun VerifyWithKey(token: String, key: VerifyKey, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> Result[JwsDecodedToken,JwtError]` — Verifies `token` against an explicit `VerifyKey` and non-empty `allowedAlgs` allowlist.
+- `pub fun VerifyWithJwks(token: String, jwks: JwkSet, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> Result[JwsDecodedToken,JwtError]` — Verifies `token` by selecting a key from `jwks` using the token header `kid`.
 

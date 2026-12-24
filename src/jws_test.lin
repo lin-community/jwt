@@ -70,7 +70,10 @@ fun JwsTestFlipSigBit(token: String, sigBytePos: I64) -> String ! String {
 	let headerB64 = token.Slice(0, dot1)
 	let payloadB64 = token.Slice(dot1 + 1, dot2)
 	let sigB64 = token.Slice(dot2 + 1, token.Len())
-	let sig = try Base64UrlDecodeBytes(sigB64)
+	let sig = match Base64UrlDecodeBytes(sigB64) {
+		.Ok(b) => b
+		.Err(e) => return .Err(e.ToString())
+	}
 	if sigBytePos < 0 || sigBytePos >= sig.Len() { return .Err("bad sig pos") }
 	sig.Set(sigBytePos, sig[sigBytePos] ^ 1 as U8)
 	.Ok("${headerB64}.${payloadB64}.${Base64UrlEncodeBytes(sig)}")
@@ -86,7 +89,10 @@ fun JwsTestSigByteLen(token: String) -> I64 ! String {
 		i += 1
 	}
 	if dot2 < 0 { return .Err("bad token") }
-	let sig = try Base64UrlDecodeBytes(token.Slice(dot2 + 1, token.Len()))
+	let sig = match Base64UrlDecodeBytes(token.Slice(dot2 + 1, token.Len())) {
+		.Ok(b) => b
+		.Err(e) => return .Err(e.ToString())
+	}
 	.Ok(sig.Len())
 }
 
@@ -117,7 +123,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
 		.Ok(k) => k
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -127,7 +133,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let token = match SignEdDsa(claims, seed, "ed-1") {
 		.Ok(tok) => tok
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -136,7 +142,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let dec = match VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, opts) {
 		.Ok(d) => d
 		.Err(e) => {
-			t.Fail("VerifyWithKey EdDSA failed: " + e)
+			t.Fail("VerifyWithKey EdDSA failed: " + e.ToString())
 			return
 		}
 	}
@@ -151,7 +157,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let jwks = match ParseJwkSet(JwsTestJwksJson()) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("ParseJwkSet failed: " + e)
+			t.Fail("ParseJwkSet failed: " + e.ToString())
 			return
 		}
 	}
@@ -161,7 +167,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 			t.Equal(d2.claims.sub, "user-1")
 			t.Equal(d2.header.kid, "ed-1")
 		}
-		.Err(e) => t.Fail("VerifyWithJwks EdDSA failed: " + e)
+		.Err(e) => t.Fail("VerifyWithJwks EdDSA failed: " + e.ToString())
 	}
 
 	// Header-only decode enforces alg and exposes kid for JWKS lookup.
@@ -170,7 +176,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 			t.Equal(h.alg.ToString(), "EdDSA")
 			t.Equal(h.kid, "ed-1")
 		}
-		.Err(e) => t.Fail("DecodeJwsHeader failed: " + e)
+		.Err(e) => t.Fail("DecodeJwsHeader failed: " + e.ToString())
 	}
 
 	// 1-bit signature flips and payload tampering must fail.
@@ -228,7 +234,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let unknownKidTok = match SignEdDsa(claims, seed, "unknown-kid") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -238,7 +244,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let noKidTok = match SignEdDsa(claims, seed, "") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -254,7 +260,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	let conflictJwks = match ParseJwkSet(conflictJwksJson) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("conflict JWKS parse failed: " + e)
+			t.Fail("conflict JWKS parse failed: " + e.ToString())
 			return
 		}
 	}
@@ -288,7 +294,7 @@ fun TestEdDsaSignVerifyJwksAndHeader(t: ^testing.Test) {
 	}
 	match VerifyWithKey(token, .Ed25519Pub(kp.publicKey), allowed, exactOpts) {
 		.Ok(_) => {}
-		.Err(e) => t.Fail("token at exact maxTokenBytes should pass: " + e)
+		.Err(e) => t.Fail("token at exact maxTokenBytes should pass: " + e.ToString())
 	}
 	let overOpts = JwsVerifyOptions{
 		issuer: "https://issuer.example"
@@ -332,7 +338,7 @@ fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
 	let jwks = match ParseJwkSet(valid) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -385,14 +391,14 @@ fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
 	let rfcEcSig = "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4\",\"y\":\"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM\",\"use\":\"sig\",\"kid\":\"1\"}]}"
 	match ParseJwkSet(rfcEcSig) {
 		.Ok(s) => t.Equal(s.Len(), 1)
-		.Err(e) => t.Fail("RFC 7517 A.1 EC key with use=sig should parse: " + e)
+		.Err(e) => t.Fail("RFC 7517 A.1 EC key with use=sig should parse: " + e.ToString())
 	}
 
 	// Limits: exact maxJwksBytes passes; one byte less rejects; maxJwksKeys boundary.
 	let oneKey = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
 	match ParseJwkSetWithLimits(oneKey, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: oneKey.Len(); maxJwksKeys: 1 }) {
 		.Ok(s) => t.Equal(s.Len(), 1)
-		.Err(e) => t.Fail("JWKS at exact byte limit should parse: " + e)
+		.Err(e) => t.Fail("JWKS at exact byte limit should parse: " + e.ToString())
 	}
 	if let .Ok(_) = ParseJwkSetWithLimits(oneKey, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: oneKey.Len() - 1; maxJwksKeys: 1 }) {
 		t.Fail("JWKS over maxJwksBytes must be rejected")
@@ -400,7 +406,7 @@ fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
 	let twoKeys = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-1\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-2\",\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
 	match ParseJwkSetWithLimits(twoKeys, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: 65536; maxJwksKeys: 2 }) {
 		.Ok(s) => t.Equal(s.Len(), 2)
-		.Err(e) => t.Fail("JWKS at exact key limit should parse: " + e)
+		.Err(e) => t.Fail("JWKS at exact key limit should parse: " + e.ToString())
 	}
 	if let .Ok(_) = ParseJwkSetWithLimits(twoKeys, JwsLimits{ maxTokenBytes: 16384; maxJwksBytes: 65536; maxJwksKeys: 1 }) {
 		t.Fail("JWKS over maxJwksKeys must be rejected")
@@ -422,14 +428,14 @@ fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
 	let rsaN256 = match Base64UrlDecodeBytes(JWS_TEST_RSA_N_B64) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	t.Equal(rsaN256.Len(), 256)
 	match ParseJwkSet("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"AQAB\"}]}") {
 		.Ok(s) => t.Equal(s.Len(), 1)
-		.Err(e) => t.Fail("256-byte RSA modulus must parse: " + e)
+		.Err(e) => t.Fail("256-byte RSA modulus must parse: " + e.ToString())
 	}
 	let rsaN255: List[U8] = []
 	var rni: I64 = 1
@@ -455,7 +461,7 @@ fun TestJwkSetRfc7517ParsingAndLimits(t: ^testing.Test) {
 	let opsOk = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k\",\"key_ops\":[\"verify\"],\"x\":\"" + JWS_TEST_ED_PUB_B64 + "\"}]}"
 	match ParseJwkSet(opsOk) {
 		.Ok(s) => t.Equal(s.Len(), 1)
-		.Err(e) => t.Fail("key_ops verify should parse: " + e)
+		.Err(e) => t.Fail("key_ops verify should parse: " + e.ToString())
 	}
 
 	// maxJwksKeys boundary at 128 vs 129 keys (default limit).
@@ -480,7 +486,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 	let jwks = match ParseJwkSet(JwsTestJwksJson()) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -506,7 +512,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 					t.Equal(dec.signature.Len(), 256)
 				}
 			}
-			.Err(e) => t.Fail("VerifyWithJwks ${alg.ToString()} failed: " + e)
+			.Err(e) => t.Fail("VerifyWithJwks ${alg.ToString()} failed: " + e.ToString())
 		}
 		// Explicit key path.
 		let key = if alg.Equals(.ES256) {
@@ -523,7 +529,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 		let one: List[JwsAlg] = [alg]
 		match VerifyWithKey(tok, key, one, opts) {
 			.Ok(_) => {}
-			.Err(e) => t.Fail("VerifyWithKey ${alg.ToString()} failed: " + e)
+			.Err(e) => t.Fail("VerifyWithKey ${alg.ToString()} failed: " + e.ToString())
 		}
 		// Wrong allowlist must reject.
 		let wrong: List[JwsAlg] = [if alg.Equals(.RS256) { .RS384 } else { .RS256 }]
@@ -572,7 +578,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 	let rsaN = match Base64UrlDecodeBytes(JWS_TEST_RSA_N_B64) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -593,14 +599,14 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 	let hsTok = Sign(.HS256, JwsTestClaims(), hmacSecret)
 	match VerifyWithKey(hsTok, .Hmac(StringToBytes(hmacSecret)), [.HS256], opts) {
 		.Ok(dec) => t.Equal(dec.claims.sub, "user-1")
-		.Err(e) => t.Fail("HS256 JWS via VerifyWithKey failed: " + e)
+		.Err(e) => t.Fail("HS256 JWS via VerifyWithKey failed: " + e.ToString())
 	}
 
 	// RSA JWK alg conflict (JWK alg=RS256, token alg=RS384) must reject.
 	let rsaConflictJwks = match ParseJwkSet("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"alg\":\"RS256\",\"n\":\"" + JWS_TEST_RSA_N_B64 + "\",\"e\":\"" + JWS_TEST_RSA_E_B64 + "\"}]}") {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -609,7 +615,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 	}
 	match VerifyWithJwks(JWS_TEST_TOKEN_RS256, rsaConflictJwks, allAsym, opts) {
 		.Ok(_) => {}
-		.Err(e) => t.Fail("matching JWK alg=RS256 should verify RS256 token: " + e)
+		.Err(e) => t.Fail("matching JWK alg=RS256 should verify RS256 token: " + e.ToString())
 	}
 
 	// ECDSA P1363 signature length check: 63-byte signature must reject.
@@ -630,7 +636,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 	let esSig = match Base64UrlDecodeBytes(esTok.Slice(dot2 + 1, esTok.Len())) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -651,7 +657,7 @@ fun TestRsaEcdsaJwsVectorsAndAlgorithmConfusion(t: ^testing.Test) {
 			t.Equal(h.alg.ToString(), "RS256")
 			t.Equal(h.kid, "rsa-1")
 		}
-		.Err(e) => t.Fail("DecodeJwsHeader RS256 failed: " + e)
+		.Err(e) => t.Fail("DecodeJwsHeader RS256 failed: " + e.ToString())
 	}
 }
 
@@ -661,7 +667,7 @@ fun TestStressEdDsaBatchAndTamper(t: ^testing.Test) {
 	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
 		.Ok(k) => k
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -677,7 +683,7 @@ fun TestStressEdDsaBatchAndTamper(t: ^testing.Test) {
 		let tok = match SignEdDsa(claims, seed, "ed-1") {
 			.Ok(v) => v
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
@@ -687,7 +693,7 @@ fun TestStressEdDsaBatchAndTamper(t: ^testing.Test) {
 					good += 1
 				}
 			}
-			.Err(e) => t.Fail("batch EdDSA verify failed: " + e)
+			.Err(e) => t.Fail("batch EdDSA verify failed: " + e.ToString())
 		}
 		if i % 6 == 0 {
 			match JwsTestFlipSigBit(tok, i % 64) {
@@ -712,14 +718,14 @@ fun TestConcurrentSharedJwksVerifyRace(t: ^testing.Test) {
 	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
 		.Ok(k) => k
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
 	let jwks = match ParseJwkSet(JwsTestJwksJson()) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -732,7 +738,7 @@ fun TestConcurrentSharedJwksVerifyRace(t: ^testing.Test) {
 	let edTok = match SignEdDsa(JwsTestClaims(), seed, "ed-1") {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}

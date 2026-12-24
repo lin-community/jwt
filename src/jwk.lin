@@ -122,30 +122,32 @@ fun IsSafeJwkKid(kid: String) -> Bool {
 	true
 }
 
-fun JwkRequiredString(entries: Map[String, json.JsonValue], key: String) -> String ! String {
+fun JwkRequiredString(entries: Map[String, json.JsonValue], key: String) -> String ! JwtError {
 	match entries.Get(key) {
-		.None => .Err("jwt: JWK missing required '${key}'")
+		.None => .Err(JwtError.New(.InvalidFormat, "jwt: JWK missing required '${key}'"))
 		.Some(v) => match v {
 			.Str(s) => {
-				if s.Len() == 0 { return .Err("jwt: JWK '${key}' must not be empty") }
+				if s.Len() == 0 {
+					return .Err(JwtError.New(.InvalidFormat, "jwt: JWK '${key}' must not be empty"))
+				}
 				.Ok(s)
 			}
-			_ => .Err("jwt: JWK '${key}' must be a string")
+			_ => .Err(JwtError.New(.InvalidFormat, "jwt: JWK '${key}' must be a string"))
 		}
 	}
 }
 
-fun JwkOptionalString(entries: Map[String, json.JsonValue], key: String) -> String ! String {
+fun JwkOptionalString(entries: Map[String, json.JsonValue], key: String) -> String ! JwtError {
 	match entries.Get(key) {
 		.None => .Ok("")
 		.Some(v) => match v {
 			.Str(s) => .Ok(s)
-			_ => .Err("jwt: JWK '${key}' must be a string")
+			_ => .Err(JwtError.New(.InvalidFormat, "jwt: JWK '${key}' must be a string"))
 		}
 	}
 }
 
-fun ValidateJwkKeyOps(entries: Map[String, json.JsonValue]) -> Unit ! String {
+fun ValidateJwkKeyOps(entries: Map[String, json.JsonValue]) -> Unit ! JwtError {
 	match entries.Get("key_ops") {
 		.None => {}
 		.Some(v) => match v {
@@ -158,50 +160,52 @@ fun ValidateJwkKeyOps(entries: Map[String, json.JsonValue]) -> Unit ! String {
 								hasVerify = true
 							}
 						}
-						_ => return .Err("jwt: JWK 'key_ops' must contain only strings")
+						_ => return .Err(JwtError.New(.InvalidFormat, "jwt: JWK 'key_ops' must contain only strings"))
 					}
 				}
-				if !hasVerify { return .Err("jwt: JWK 'key_ops' does not permit 'verify'") }
+				if !hasVerify {
+					return .Err(JwtError.New(.InvalidInput, "jwt: JWK 'key_ops' does not permit 'verify'"))
+				}
 			}
-			_ => return .Err("jwt: JWK 'key_ops' must be an array of strings")
+			_ => return .Err(JwtError.New(.InvalidFormat, "jwt: JWK 'key_ops' must be an array of strings"))
 		}
 	}
 	.Ok(.())
 }
 
-fun ParseJwkRsa(entries: Map[String, json.JsonValue]) -> VerifyKey ! String {
+fun ParseJwkRsa(entries: Map[String, json.JsonValue]) -> VerifyKey ! JwtError {
 	let nStr = try JwkRequiredString(entries, "n")
 	let eStr = try JwkRequiredString(entries, "e")
 	let n = try Base64UrlDecodeBytes(nStr)
 	let e = try Base64UrlDecodeBytes(eStr)
 	if n.Len() < 256 || n.Len() > 1024 {
-		return .Err("jwt: RSA JWK modulus length must be 256..1024 bytes")
+		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK modulus length must be 256..1024 bytes"))
 	}
 	if n[0] == 0 as U8 || n[n.Len() - 1] & 1 as U8 == 0 as U8 {
-		return .Err("jwt: RSA JWK modulus must be an odd positive integer without leading zero bytes")
+		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK modulus must be an odd positive integer without leading zero bytes"))
 	}
 	if e.Len() == 0 || e.Len() > 8 || e[0] == 0 as U8 {
-		return .Err("jwt: RSA JWK exponent must be 1..8 bytes without leading zero bytes")
+		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK exponent must be 1..8 bytes without leading zero bytes"))
 	}
 	if e[e.Len() - 1] & 1 as U8 == 0 as U8 {
-		return .Err("jwt: RSA JWK exponent must be odd")
+		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK exponent must be odd"))
 	}
 	if e.Len() == 1 && e[0] < 3 as U8 {
-		return .Err("jwt: RSA JWK exponent must be >= 3")
+		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK exponent must be >= 3"))
 	}
 	.Ok(.RsaPub(tls.RsaPublicKey{ modulus: n; exponent: e }))
 }
 
-fun ParseJwkEc(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey ! String {
+fun ParseJwkEc(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey ! JwtError {
 	if crv != "P-256" {
-		return .Err("jwt: unsupported EC JWK curve '${crv}' (expected P-256)")
+		return .Err(JwtError.New(.InvalidKey, "jwt: unsupported EC JWK curve '${crv}' (expected P-256)"))
 	}
 	let xStr = try JwkRequiredString(entries, "x")
 	let yStr = try JwkRequiredString(entries, "y")
 	let x = try Base64UrlDecodeBytes(xStr)
 	let y = try Base64UrlDecodeBytes(yStr)
 	if x.Len() != 32 || y.Len() != 32 {
-		return .Err("jwt: EC P-256 JWK coordinates must be 32 bytes each")
+		return .Err(JwtError.New(.InvalidKey, "jwt: EC P-256 JWK coordinates must be 32 bytes each"))
 	}
 	let pubKey: List[U8] = [0x04 as U8]
 	pubKey.AppendAll(x)
@@ -209,32 +213,36 @@ fun ParseJwkEc(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey !
 	.Ok(.EcdsaP256Pub(pubKey))
 }
 
-fun ParseJwkOkp(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey ! String {
+fun ParseJwkOkp(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey ! JwtError {
 	if crv != "Ed25519" {
-		return .Err("jwt: unsupported OKP JWK curve '${crv}' (expected Ed25519)")
+		return .Err(JwtError.New(.InvalidKey, "jwt: unsupported OKP JWK curve '${crv}' (expected Ed25519)"))
 	}
 	let xStr = try JwkRequiredString(entries, "x")
 	let x = try Base64UrlDecodeBytes(xStr)
-	if x.Len() != 32 { return .Err("jwt: OKP Ed25519 JWK 'x' must be 32 bytes") }
+	if x.Len() != 32 {
+		return .Err(JwtError.New(.InvalidKey, "jwt: OKP Ed25519 JWK 'x' must be 32 bytes"))
+	}
 	.Ok(.Ed25519Pub(x))
 }
 
-fun ParseJwkValue(value: json.JsonValue) -> Jwk ! String {
+fun ParseJwkValue(value: json.JsonValue) -> Jwk ! JwtError {
 	match value {
 		.Obj(entries) => {
 			let kty = try JwkRequiredString(entries, "kty")
 			let kid = try JwkOptionalString(entries, "kid")
 			if entries.Has("kid") && !IsSafeJwkKid(kid) {
-				return .Err("jwt: JWK 'kid' is invalid")
+				return .Err(JwtError.New(.InvalidInput, "jwt: JWK 'kid' is invalid"))
 			}
 			let alg = try JwkOptionalString(entries, "alg")
 			if entries.Has("alg") {
-				if alg.Len() == 0 { return .Err("jwt: JWK 'alg' must not be empty") }
+				if alg.Len() == 0 {
+					return .Err(JwtError.New(.InvalidAlgorithm, "jwt: JWK 'alg' must not be empty"))
+				}
 				_ = try ParseJwsAlg(alg)
 			}
 			let keyUse = try JwkOptionalString(entries, "use")
 			if entries.Has("use") && keyUse != "sig" {
-				return .Err("jwt: JWK 'use' must be 'sig' when present")
+				return .Err(JwtError.New(.InvalidInput, "jwt: JWK 'use' must be 'sig' when present"))
 			}
 			try ValidateJwkKeyOps(entries)
 
@@ -249,7 +257,7 @@ fun ParseJwkValue(value: json.JsonValue) -> Jwk ! String {
 			} else if kty == "RSA" {
 				key = try ParseJwkRsa(entries)
 			} else {
-				return .Err("jwt: unsupported JWK kty '${kty}' (expected OKP, EC, or RSA)")
+				return .Err(JwtError.New(.InvalidKey, "jwt: unsupported JWK kty '${kty}' (expected OKP, EC, or RSA)"))
 			}
 			.Ok(Jwk{
 				kty: kty
@@ -260,12 +268,12 @@ fun ParseJwkValue(value: json.JsonValue) -> Jwk ! String {
 				key: key
 			})
 		}
-		_ => .Err("jwt: JWK entry must be a JSON object")
+		_ => .Err(JwtError.New(.InvalidFormat, "jwt: JWK entry must be a JSON object"))
 	}
 }
 
 /// Parses an RFC 7517 JWK Set JSON string using default `JwsLimits`.
-pub fun ParseJwkSet(jsonStr: String) -> JwkSet ! String {
+pub fun ParseJwkSet(jsonStr: String) -> JwkSet ! JwtError {
 	ParseJwkSetWithLimits(jsonStr, JwsLimits.Default())
 }
 
@@ -273,28 +281,28 @@ pub fun ParseJwkSet(jsonStr: String) -> JwkSet ! String {
 ///
 /// Enforces `limits.maxJwksBytes` before JSON parsing and `limits.maxJwksKeys`
 /// before allocating/parsing individual keys.
-pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> JwkSet ! String {
+pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> JwkSet ! JwtError {
 	if limits.maxJwksBytes <= 0 || limits.maxJwksKeys <= 0 || limits.maxTokenBytes <= 0 {
-		return .Err("jwt: JwsLimits values must be positive")
+		return .Err(JwtError.New(.InvalidConfig, "jwt: JwsLimits values must be positive"))
 	}
 	if jsonStr.Len() > limits.maxJwksBytes {
-		return .Err("jwt: JWKS exceeds maxJwksBytes limit (${limits.maxJwksBytes})")
+		return .Err(JwtError.New(.LimitExceeded, "jwt: JWKS exceeds maxJwksBytes limit (${limits.maxJwksBytes})"))
 	}
 	let root = try ParseJsonStrict(jsonStr)
 	let entries = match root {
 		.Obj(m) => m
-		_ => return .Err("jwt: JWKS must be a JSON object")
+		_ => return .Err(JwtError.New(.InvalidFormat, "jwt: JWKS must be a JSON object"))
 	}
 	let keysVal = match entries.Get("keys") {
 		.Some(v) => v
-		.None => return .Err("jwt: JWKS missing required 'keys' array")
+		.None => return .Err(JwtError.New(.InvalidFormat, "jwt: JWKS missing required 'keys' array"))
 	}
 	let items = match keysVal {
 		.Arr(list) => list
-		_ => return .Err("jwt: JWKS 'keys' must be a JSON array")
+		_ => return .Err(JwtError.New(.InvalidFormat, "jwt: JWKS 'keys' must be a JSON array"))
 	}
 	if items.Len() > limits.maxJwksKeys {
-		return .Err("jwt: JWKS exceeds maxJwksKeys limit (${limits.maxJwksKeys})")
+		return .Err(JwtError.New(.LimitExceeded, "jwt: JWKS exceeds maxJwksKeys limit (${limits.maxJwksKeys})"))
 	}
 	var out = JwkSet.New()
 	for item in items {

@@ -1,0 +1,99 @@
+//! Structured error types for `jwt`.
+
+/// Categorizes errors returned by JWT/JWS/JWK parsing, signing, verification, and Bearer extraction.
+pub enum JwtErrorKind {
+	InvalidInput
+	InvalidConfig
+	InvalidFormat
+	InvalidAlgorithm
+	InvalidKey
+	InvalidSignature
+	InvalidClaims
+	Expired
+	NotBefore
+	LimitExceeded
+}
+
+def JwtErrorKind: Eq, ToString {
+	pub fun Eq(self, other: JwtErrorKind) -> Bool {
+		match self {
+			.InvalidInput => match other {
+				.InvalidInput => true
+				_ => false
+			}
+			.InvalidConfig => match other {
+				.InvalidConfig => true
+				_ => false
+			}
+			.InvalidFormat => match other {
+				.InvalidFormat => true
+				_ => false
+			}
+			.InvalidAlgorithm => match other {
+				.InvalidAlgorithm => true
+				_ => false
+			}
+			.InvalidKey => match other {
+				.InvalidKey => true
+				_ => false
+			}
+			.InvalidSignature => match other {
+				.InvalidSignature => true
+				_ => false
+			}
+			.InvalidClaims => match other {
+				.InvalidClaims => true
+				_ => false
+			}
+			.Expired => match other {
+				.Expired => true
+				_ => false
+			}
+			.NotBefore => match other {
+				.NotBefore => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidInput => "invalid_input"
+			.InvalidConfig => "invalid_config"
+			.InvalidFormat => "invalid_format"
+			.InvalidAlgorithm => "invalid_algorithm"
+			.InvalidKey => "invalid_key"
+			.InvalidSignature => "invalid_signature"
+			.InvalidClaims => "invalid_claims"
+			.Expired => "expired"
+			.NotBefore => "not_before"
+			.LimitExceeded => "limit_exceeded"
+		}
+	}
+}
+
+/// Structured error returned by fallible `jwt` APIs.
+pub struct JwtError {
+	pub kind: JwtErrorKind
+	pub message: String
+}
+
+def JwtError {
+	pub fun New(kind: JwtErrorKind, message: String) -> JwtError {
+		JwtError{ kind: kind; message: message }
+	}
+}
+
+def JwtError: Eq, ToString {
+	pub fun Eq(self, other: JwtError) -> Bool {
+		self.kind == other.kind && self.message == other.message
+	}
+
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

@@ -70,15 +70,15 @@ fun TestCustomClaimsAndStrictJsonEdgeCases(t: ^testing.Test) {
 fun TestExtractBearerOAuth2(t: ^testing.Test) {
 	match ExtractBearer("Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig") {
 		.Ok(tok) => t.Equal(tok, "eyJhbGciOiJIUzI1NiJ9.e30.sig")
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 	match ExtractBearer("  bearer\t\tmy-opaque-oauth2-token_123  ") {
 		.Ok(tok) => t.Equal(tok, "my-opaque-oauth2-token_123")
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 	match ExtractBearer("BEARER abc.def.ghi") {
 		.Ok(tok) => t.Equal(tok, "abc.def.ghi")
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 
 	let invalidHeaders: List[String] = ["", "   ", "Basic dXNlcjpwYXNz", "Bearer", "Bearer    ", "BearerNoSpaceToken", "Bearer tok1 tok2", "Bearer tok\r\nX-Injected: 1", "Token abc.def.ghi"]
@@ -370,7 +370,7 @@ fun TestMinHmacKeyLengthOptions(t: ^testing.Test) {
 	}
 	match SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(6)) {
 		.Ok(_) => t.Fail("unreachable")
-		.Err(e) => t.Assert(e.Contains("HMAC key too short"), "short-key signing error should be explicit, got: ${e}")
+		.Err(e) => t.Assert(e.kind == .InvalidKey && e.message.Contains("HMAC key too short"), "short-key signing error should be explicit, got: ${e}")
 	}
 	match SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(5)) {
 		.Ok(tok) => match Verify(tok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 5 }) {
@@ -402,7 +402,7 @@ fun TestMinHmacKeyLengthOptions(t: ^testing.Test) {
 	}
 	match Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
 		.Ok(_) => t.Fail("unreachable")
-		.Err(e) => t.Assert(e.Contains("HMAC key too short"), "short-key verification error should be explicit, got: ${e}")
+		.Err(e) => t.Assert(e.kind == .InvalidKey && e.message.Contains("HMAC key too short"), "short-key verification error should be explicit, got: ${e}")
 	}
 	if let .Ok(_) = VerifyBytes(shortTok, shortBytes, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
 		t.Fail("VerifyBytes must reject key shorter than minKeyBytes")
@@ -461,7 +461,7 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 		let tok = SignRawPayloadTest(secret, payload)
 		match Verify(tok, secret, opts) {
 			.Ok(_) => t.Fail("duplicate-key JSON payload must be rejected: ${payload}")
-			.Err(e) => t.Assert(e.Contains("duplicate key"), "duplicate-key error must be structured, got: ${e}")
+			.Err(e) => t.Assert(e.kind == .InvalidFormat && e.message.Contains("duplicate key"), "duplicate-key error must be structured, got: ${e}")
 		}
 	}
 
@@ -480,7 +480,7 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 		let tok = SignRawPayloadTest(secret, payload)
 		match Verify(tok, secret, opts) {
 			.Ok(_) => t.Fail("raw control character in JSON payload must be rejected")
-			.Err(e) => t.Assert(e.Contains("invalid JSON string") || e.Contains("invalid JSON"), "raw control char must be rejected structurally, got: ${e}")
+			.Err(e) => t.Assert(e.kind == .InvalidFormat && (e.message.Contains("invalid JSON string") || e.message.Contains("invalid JSON")), "raw control char must be rejected structurally, got: ${e}")
 		}
 	}
 
@@ -499,7 +499,7 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 		let tok = SignRawPayloadTest(secret, payload)
 		match Verify(tok, secret, opts) {
 			.Ok(_) => t.Fail("malformed JSON payload must be rejected: ${payload}")
-			.Err(e) => t.Assert(e.Contains(expectedFragments[idx]), "malformed JSON error must be structured for '${payload}', want '${expectedFragments[idx]}', got: ${e}")
+			.Err(e) => t.Assert(e.kind == .InvalidFormat && e.message.Contains(expectedFragments[idx]), "malformed JSON error must be structured for '${payload}', want '${expectedFragments[idx]}', got: ${e}")
 		}
 		idx += 1
 	}
@@ -516,7 +516,7 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 	}
 	match DecodeUnverified("${Base64UrlEncode(badHeaders[0])}.${payloadB64}.${sigB64}") {
 		.Ok(_) => t.Fail("duplicate header key must be rejected")
-		.Err(e) => t.Assert(e.Contains("duplicate key"), "duplicate header key error must be structured, got: ${e}")
+		.Err(e) => t.Assert(e.kind == .InvalidFormat && e.message.Contains("duplicate key"), "duplicate header key error must be structured, got: ${e}")
 	}
 
 	// Wrong-shaped JSON roots remain rejected.
@@ -537,7 +537,7 @@ fun TestDeterministicSortedJsonSerialization(t: ^testing.Test) {
 	let decoded = match DecodeUnverified(tokA) {
 		.Ok(d) => d
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -548,7 +548,7 @@ fun TestDeterministicSortedJsonSerialization(t: ^testing.Test) {
 	let decKid = match DecodeUnverified(withKid) {
 		.Ok(d) => d
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -570,6 +570,6 @@ fun TestVerifyAuthenticatesSignatureBeforeParsingPayloadJson(t: ^testing.Test) {
 	let badSig = Base64UrlEncodeBytes([1 as U8, 2 as U8, 3 as U8])
 	match Verify("${signingInput}.${badSig}", secret, opts) {
 		.Ok(_) => t.Fail("token with bad signature must be rejected")
-		.Err(e) => t.Assert(e.Contains("signature verification failed"), "signature must be authenticated before payload JSON parsing, got: ${e}")
+		.Err(e) => t.Assert(e.kind == .InvalidSignature && e.message.Contains("signature verification failed"), "signature must be authenticated before payload JSON parsing, got: ${e}")
 	}
 }

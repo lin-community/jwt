@@ -127,12 +127,12 @@ fun BenchVerifyEdDsa(b: ^testing.Bench) {
 	let seed = BenchEdSeed()
 	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
 		.Ok(k) => k
-		.Err(e) => panic ("jwt bench: Ed25519KeyPairFromSeed failed: " + e)
+		.Err(e) => panic ("jwt bench: Ed25519KeyPairFromSeed failed: " + e.ToString())
 	}
 	let claims = BenchClaimsTest()
 	let token = match SignEdDsa(claims, seed, "ed-1") {
 		.Ok(t) => t
-		.Err(e) => panic ("jwt bench: SignEdDsa failed: " + e)
+		.Err(e) => panic ("jwt bench: SignEdDsa failed: " + e.ToString())
 	}
 	let opts = JwsVerifyOptions{
 		issuer: "https://auth.example.com"
@@ -144,7 +144,7 @@ fun BenchVerifyEdDsa(b: ^testing.Bench) {
 	b.Iter(() => {
 		match VerifyWithKey(token, key, allowed, opts) {
 			.Ok(dec) => b.Keep(dec.claims.sub)
-			.Err(e) => panic ("jwt bench: VerifyWithKey EdDSA failed: " + e)
+			.Err(e) => panic ("jwt bench: VerifyWithKey EdDSA failed: " + e.ToString())
 		}
 	})
 }
@@ -156,7 +156,7 @@ fun BenchParseJwks16Keys(b: ^testing.Bench) {
 	b.Iter(() => {
 		match ParseJwkSet(jwksJson) {
 			.Ok(set) => b.Keep(set.Len())
-			.Err(e) => panic ("jwt bench: ParseJwkSet failed: " + e)
+			.Err(e) => panic ("jwt bench: ParseJwkSet failed: " + e.ToString())
 		}
 	})
 }

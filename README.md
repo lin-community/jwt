@@ -4,8 +4,8 @@ Pure-Lin RFC 7519 / RFC 7515 / RFC 7517 JSON Web Token (JWT/JWS) signing and ver
 
 ## Features
 
-- **100% Backward-Compatible HMAC Core**: Existing `Alg` (`HS256`/`HS384`/`HS512`), `Header`, `Claims`, `ClaimsBuilder`, `Sign*`, `Verify*`, `DecodeUnverified`, and `ExtractBearer` APIs are unchanged. HMAC reuses `lin-community/hmac` 0.1.4 with constant-time `EqualBytes`.
-- **Asymmetric JWS (`JwsAlg`)**: Adds `HS256`, `HS384`, `HS512`, `EdDSA`, `ES256`, `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512` as a separate enum (the insecure `"none"` algorithm is unrepresentable and rejected case-insensitively). RSA-PKCS#1 v1.5, RSA-PSS, and NIST P-256 ECDSA verification reuse `lin-community/tls` 0.2.0; Ed25519 signing/verification reuses `lin-community/crypto` 0.1.7. No RSA big-integer or P-256 math is reimplemented here (only the 30-line IEEE P1363 64-byte `r||s` → ASN.1 DER adapter for ES256).
+- **HMAC Core & Structured Errors (`0.4.0`)**: `Alg` (`HS256`/`HS384`/`HS512`), `Header`, `Claims`, `ClaimsBuilder`, `Sign*`, `Verify*`, `DecodeUnverified`, and `ExtractBearer` remain available with constant-time `EqualBytes`. In `0.4.0`, all fallible `pub fun`s return typed `JwtError` (`kind: JwtErrorKind`, `message: String`, implementing `Eq, ToString`) instead of bare `! String`.
+- **Asymmetric JWS (`JwsAlg`)**: Adds `HS256`, `HS384`, `HS512`, `EdDSA`, `ES256`, `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512` as a separate enum (the insecure `"none"` algorithm is unrepresentable and rejected case-insensitively). `RS256`/`RS384`, `PS256`/`PS384`, `ES256`, and `Ed25519Sign` delegate to `std.crypto`; `RS512`/`PS512` delegate to `lin-community/tls` `>=0.3.6`; strict `Ed25519` verification (small-order point rejection) delegates to `lin-community/crypto` `>=0.3.0`.
 - **Strict Algorithm / Key Binding (`VerifyKey`)**: `VerifyWithKey` and `VerifyWithJwks` require a non-empty `allowedAlgs` allowlist and bind key types to algorithms (`Hmac` → `HS*`, `Ed25519Pub` → `EdDSA`, `EcdsaP256Pub` → `ES256`, `RsaPub` → `RS*`/`PS*`). This rejects `alg: none`, HS256-with-RSA-public-key confusion (CVE-2015-9235), `crit` extensions, and JWK `alg` conflicts.
 - **RFC 7517 JWK / JWK Set Parsing**: `ParseJwkSet` / `ParseJwkSetWithLimits` support `OKP/Ed25519`, `EC/P-256`, and `RSA(n, e)` public keys with strict unpadded Base64URL decoding, `kty`/`crv`/key-length/`use == "sig"`/`key_ops`/`kid`/`alg` validation, and allocation limits (`JwsLimits`: `maxTokenBytes = 16 KiB`, `maxJwksBytes = 256 KiB`, `maxJwksKeys = 128`).
 - **EdDSA Signing**: `SignEdDsa(claims, seed32, kid)` signs deterministic RFC 8032 Ed25519 JWS tokens with a 32-byte seed and optional `kid`.
@@ -17,14 +17,19 @@ Pure-Lin RFC 7519 / RFC 7515 / RFC 7517 JSON Web Token (JWT/JWS) signing and ver
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.2.0"
+"lin-community/jwt" = "0.4.0"
 ```
 
-Requires Lin `>=0.20.0`. Dependencies: `lin-community/hmac ^0.1.4`, `lin-community/crypto >=0.1.7`, `lin-community/tls >=0.2.0`.
+Requires Lin `>=0.21.0`. Dependencies: `lin-community/hmac >=0.2.0`, `lin-community/crypto >=0.3.0`, `lin-community/tls >=0.3.6`.
+
+### Breaking Changes in `0.4.0`
+
+- All fallible `pub fun`s now return `! JwtError` (with `kind: JwtErrorKind` and `message: String`, both implementing `Eq, ToString`) instead of bare `! String`.
+- `JwtErrorKind` variants: `InvalidInput`, `InvalidConfig`, `InvalidFormat`, `InvalidAlgorithm`, `InvalidKey`, `InvalidSignature`, `InvalidClaims`, `Expired`, `NotBefore`, `LimitExceeded`.
 
 ## Usage
 
-### Existing HMAC API (0.1.x compatible)
+### HMAC API
 
 ```lin
 import jwt
@@ -88,7 +93,7 @@ pub fun VerifyEdDsaExample(token: String, jwksJson: String) -> I64 {
 	}
 }
 
-pub fun SignEdDsaExample(seed32: List[U8]) -> String ! String {
+pub fun SignEdDsaExample(seed32: List[U8]) -> String ! jwt.JwtError {
 	let claims = jwt.Claims{ iss: "https://auth.example.com"; sub: "user-42"; exp: 2000000000 }
 	jwt.SignEdDsa(claims, seed32, "ed-1")
 }

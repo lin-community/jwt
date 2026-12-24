@@ -4,8 +4,8 @@
 
 ## 特性
 
-- **100% 向后兼容的 HMAC 核心**：既有 `Alg`（`HS256`/`HS384`/`HS512`）、`Header`、`Claims`、`ClaimsBuilder`、`Sign*`、`Verify*`、`DecodeUnverified`、`ExtractBearer` API 保持不变。HMAC 复用 `lin-community/hmac` 0.1.4 并通过 `EqualBytes` 恒定时间比较。
-- **非对称 JWS（`JwsAlg`）**：新增独立枚举 `HS256`、`HS384`、`HS512`、`EdDSA`、`ES256`、`RS256`、`RS384`、`RS512`、`PS256`、`PS384`、`PS512`（不安全的 `"none"` 算法不可表示且大小写不敏感拒收）。RSA-PKCS#1 v1.5、RSA-PSS 与 NIST P-256 ECDSA 验签复用 `lin-community/tls` 0.2.0；Ed25519 签发/验签复用 `lin-community/crypto` 0.1.7；包内不重写大数 RSA 或 P-256 运算（仅提供约 30 行 IEEE P1363 64 字节 `r||s` → ASN.1 DER 适配器）。
+- **HMAC 核心与结构化错误（`0.4.0`）**：`Alg`（`HS256`/`HS384`/`HS512`）、`Header`、`Claims`、`ClaimsBuilder`、`Sign*`、`Verify*`、`DecodeUnverified`、`ExtractBearer` API 保持一致并通过 `EqualBytes` 恒定时间比较。自 `0.4.0` 起，所有可失败的 `pub fun` 统一返回结构化 `JwtError`（`kind: JwtErrorKind`、`message: String`，均实现 `Eq, ToString`），不再返回裸 `! String`。
+- **非对称 JWS（`JwsAlg`）**：新增独立枚举 `HS256`、`HS384`、`HS512`、`EdDSA`、`ES256`、`RS256`、`RS384`、`RS512`、`PS256`、`PS384`、`PS512`（不安全的 `"none"` 算法不可表示且大小写不敏感拒收）。`RS256`/`RS384`、`PS256`/`PS384`、`ES256` 与 `Ed25519Sign` 委托给 `std.crypto`；`RS512`/`PS512` 委托给 `lin-community/tls` `>=0.3.6`；严格 `Ed25519` 验签（含小阶点拒绝）委托给 `lin-community/crypto` `>=0.3.0`。
 - **严格算法/密钥绑定（`VerifyKey`）**：`VerifyWithKey` 与 `VerifyWithJwks` 要求 `allowedAlgs` 非空，并强制密钥类型与算法匹配（`Hmac` → `HS*`、`Ed25519Pub` → `EdDSA`、`EcdsaP256Pub` → `ES256`、`RsaPub` → `RS*`/`PS*`），彻底拦截 `alg: none`、HS256 冒充 RSA 公钥混淆攻击（CVE-2015-9235）、`crit` 扩展与 JWK `alg` 冲突。
 - **RFC 7517 JWK / JWK Set 解析**：`ParseJwkSet` / `ParseJwkSetWithLimits` 支持 `OKP/Ed25519`、`EC/P-256`、`RSA(n, e)` 公钥，严格校验 `kty`/`crv`/公钥长度/`use == "sig"`/`key_ops`/`kid`/`alg`，并内置分配预算（`JwsLimits`：`maxTokenBytes = 16 KiB`、`maxJwksBytes = 256 KiB`、`maxJwksKeys = 128`）。
 - **EdDSA 签发**：`SignEdDsa(claims, seed32, kid)` 使用 32 字节 seed 签发确定性 RFC 8032 Ed25519 JWS，并支持可选 `kid`。
@@ -17,14 +17,19 @@
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.2.0"
+"lin-community/jwt" = "0.4.0"
 ```
 
-要求 Lin `>=0.20.0`。依赖：`lin-community/hmac ^0.1.4`、`lin-community/crypto >=0.1.7`、`lin-community/tls >=0.2.0`。
+要求 Lin `>=0.21.0`。依赖：`lin-community/hmac >=0.2.0`、`lin-community/crypto >=0.3.0`、`lin-community/tls >=0.3.6`。
+
+### `0.4.0` 破坏性变更
+
+- 所有可失败的 `pub fun` 改为返回 `! JwtError`（包含 `kind: JwtErrorKind` 与 `message: String`，均实现 `Eq, ToString`），不再返回裸 `! String`。
+- `JwtErrorKind` 变体：`InvalidInput`、`InvalidConfig`、`InvalidFormat`、`InvalidAlgorithm`、`InvalidKey`、`InvalidSignature`、`InvalidClaims`、`Expired`、`NotBefore`、`LimitExceeded`。
 
 ## 使用示例
 
-### 既有 HMAC API（兼容 0.1.x）
+### HMAC API
 
 ```lin
 import jwt
@@ -88,7 +93,7 @@ pub fun VerifyEdDsaExample(token: String, jwksJson: String) -> I64 {
 	}
 }
 
-pub fun SignEdDsaExample(seed32: List[U8]) -> String ! String {
+pub fun SignEdDsaExample(seed32: List[U8]) -> String ! jwt.JwtError {
 	let claims = jwt.Claims{ iss: "https://auth.example.com"; sub: "user-42"; exp: 2000000000 }
 	jwt.SignEdDsa(claims, seed32, "ed-1")
 }

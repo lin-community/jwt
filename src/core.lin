@@ -61,22 +61,22 @@ fun Base64UrlErrorMessage(e: encoding.EncodingError) -> String {
 /// rejecting padding (`=`), standard Base64 (`+`, `/`), whitespace (stricter than
 /// `std.encoding.Base64UrlDecode`, which ignores ASCII whitespace), invalid lengths,
 /// and non-canonical non-zero trailing bits.
-pub fun Base64UrlDecodeBytes(s: String) -> List[U8] ! String {
+pub fun Base64UrlDecodeBytes(s: String) -> List[U8] ! JwtError {
 	var i: I64 = 0
 	for i < s.Len() {
 		if IsBase64UrlWhitespace(s.ByteAt(i)) {
-			return .Err("jwt: invalid base64url character")
+			return .Err(JwtError.New(.InvalidFormat, "jwt: invalid base64url character"))
 		}
 		i += 1
 	}
 	match encoding.Base64UrlDecode(s) {
 		.Ok(bytes) => .Ok(bytes)
-		.Err(e) => .Err(Base64UrlErrorMessage(e))
+		.Err(e) => .Err(JwtError.New(.InvalidFormat, Base64UrlErrorMessage(e)))
 	}
 }
 
 /// Strictly decodes an unpadded RFC 4648 §5 Base64URL string into a `String`.
-pub fun Base64UrlDecode(s: String) -> String ! String {
+pub fun Base64UrlDecode(s: String) -> String ! JwtError {
 	let bytes = try Base64UrlDecodeBytes(s)
 	.Ok(String.FromBytes(bytes.AsSlice()))
 }
@@ -110,21 +110,23 @@ fun AsciiEqualsIgnoreCase(a: String, b: String) -> Bool {
 
 /// Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively)
 /// and any unsupported algorithm.
-pub fun ParseAlg(name: String) -> Alg ! String {
-	if name.Len() == 0 { return .Err("jwt: missing 'alg' in header") }
+pub fun ParseAlg(name: String) -> Alg ! JwtError {
+	if name.Len() == 0 {
+		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: missing 'alg' in header"))
+	}
 	if AsciiEqualsIgnoreCase(name, "none") {
-		return .Err("jwt: insecure 'none' algorithm is rejected")
+		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: insecure 'none' algorithm is rejected"))
 	}
 	if name == "HS256" { return .Ok(.HS256) }
 	if name == "HS384" { return .Ok(.HS384) }
 	if name == "HS512" { return .Ok(.HS512) }
-	.Err("jwt: unsupported algorithm '${name}'")
+	.Err(JwtError.New(.InvalidAlgorithm, "jwt: unsupported algorithm '${name}'"))
 }
 
 def Alg {
 	/// Parses a JWS `"alg"` string into an `Alg`.
 
-	pub fun Parse(name: String) -> Alg ! String {
+	pub fun Parse(name: String) -> Alg ! JwtError {
 		ParseAlg(name)
 	}
 
@@ -194,25 +196,25 @@ pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8] {
 
 // --- Strict RFC 8259 JSON Parsing & Deterministic Serialization (std.json v2 value types) ---
 
-fun JsonErrorToJwtMessage(e: json.JsonError) -> String {
+fun JsonErrorToJwtError(e: json.JsonError) -> JwtError {
 	match e.kind {
-		.EmptyInput => "jwt: empty JSON input"
-		.UnexpectedToken => "jwt: unexpected token in JSON"
-		.UnexpectedEof => "jwt: unexpected end of JSON input"
-		.InvalidNumber => "jwt: invalid JSON number"
-		.InvalidString => "jwt: invalid JSON string"
-		.InvalidEscape => "jwt: invalid escape in JSON string"
-		.InvalidUtf8 => "jwt: invalid UTF-8 in JSON string"
-		.TrailingCharacters => "jwt: trailing characters after JSON document"
-		.DuplicateKey => "jwt: duplicate key in JSON object"
-		.MaxDepthExceeded => "jwt: JSON nesting depth exceeded"
-		.NonFiniteNumber => "jwt: non-finite JSON number"
+		.EmptyInput => JwtError.New(.InvalidFormat, "jwt: empty JSON input")
+		.UnexpectedToken => JwtError.New(.InvalidFormat, "jwt: unexpected token in JSON")
+		.UnexpectedEof => JwtError.New(.InvalidFormat, "jwt: unexpected end of JSON input")
+		.InvalidNumber => JwtError.New(.InvalidFormat, "jwt: invalid JSON number")
+		.InvalidString => JwtError.New(.InvalidFormat, "jwt: invalid JSON string")
+		.InvalidEscape => JwtError.New(.InvalidFormat, "jwt: invalid escape in JSON string")
+		.InvalidUtf8 => JwtError.New(.InvalidFormat, "jwt: invalid UTF-8 in JSON string")
+		.TrailingCharacters => JwtError.New(.InvalidFormat, "jwt: trailing characters after JSON document")
+		.DuplicateKey => JwtError.New(.InvalidFormat, "jwt: duplicate key in JSON object")
+		.MaxDepthExceeded => JwtError.New(.LimitExceeded, "jwt: JSON nesting depth exceeded")
+		.NonFiniteNumber => JwtError.New(.InvalidFormat, "jwt: non-finite JSON number")
 	}
 }
 
-fun RejectNonIntegerJsonNumbers(v: json.JsonValue) -> Unit ! String {
+fun RejectNonIntegerJsonNumbers(v: json.JsonValue) -> Unit ! JwtError {
 	match v {
-		.Float(_) => return .Err("jwt: fractional and exponential JSON numbers are not supported")
+		.Float(_) => return .Err(JwtError.New(.InvalidFormat, "jwt: fractional and exponential JSON numbers are not supported"))
 		.Arr(items) => {
 			for item in items {
 				try RejectNonIntegerJsonNumbers(item)
@@ -231,13 +233,13 @@ fun RejectNonIntegerJsonNumbers(v: json.JsonValue) -> Unit ! String {
 	.Ok(.())
 }
 
-fun ParseJsonStrict(src: String) -> json.JsonValue ! String {
+fun ParseJsonStrict(src: String) -> json.JsonValue ! JwtError {
 	// std.json counts the root object/array as depth 1; MAX_JSON_DEPTH bounds
 	// nesting arrays inside a root object, so allow one extra envelope level.
 	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: MAX_JSON_DEPTH + 1 }
 	let root = match json.ParseWith(src, opts) {
 		.Ok(v) => v
-		.Err(e) => return .Err(JsonErrorToJwtMessage(e))
+		.Err(e) => return .Err(JsonErrorToJwtError(e))
 	}
 	try RejectNonIntegerJsonNumbers(root)
 	.Ok(root)

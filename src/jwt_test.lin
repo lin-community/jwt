@@ -40,7 +40,7 @@ fun TestBase64UrlRfc4648AndMalleability(t: ^testing.Test) {
 		let enc = Base64UrlEncode(inp)
 		match Base64UrlDecode(enc) {
 			.Ok(dec) => t.Equal(dec, inp)
-			.Err(e) => t.Fail(e)
+			.Err(e) => t.Fail(e.ToString())
 		}
 	}
 
@@ -52,7 +52,7 @@ fun TestBase64UrlRfc4648AndMalleability(t: ^testing.Test) {
 	t.Assert(!binEnc.Contains("+") && !binEnc.Contains("/") && !binEnc.Contains("="), "must omit '+', '/', and '='")
 	match Base64UrlDecodeBytes(binEnc) {
 		.Ok(decBin) => t.Assert(EqualBytes(decBin, bin), "binary Base64URL round-trip must match")
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 
 	// Strict rejection of padding, standard base64 chars, whitespace, invalid mod-4 length, and non-zero trailing bits
@@ -112,7 +112,7 @@ fun TestRfc7519AndRfc7515OfficialHs256Vectors(t: ^testing.Test) {
 	let rfcKeyBytes = match Base64UrlDecodeBytes(rfcKeyB64) {
 		.Ok(k) => k
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -197,7 +197,7 @@ fun TestHs384Hs512RoundTripsAndHmacVectors(t: ^testing.Test) {
 	let unverified = match DecodeUnverified(tok384) {
 		.Ok(u) => u
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			return
 		}
 	}
@@ -311,7 +311,7 @@ fun TestTamperedPayloadAndSignatureBitFlipRejection(t: ^testing.Test) {
 		let dec = match Verify(tok, secret, opts) {
 			.Ok(d) => d
 			.Err(e) => {
-				t.Fail(e)
+				t.Fail(e.ToString())
 				return
 			}
 		}
@@ -523,5 +523,66 @@ fun TestAudienceStringVsArrayAndIdentityClaims(t: ^testing.Test) {
 	let noAudTok = Sign(.HS256, Claims{ sub: "u42"; exp: 2000000000 }, secret)
 	if let .Ok(_) = Verify(noAudTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; audience: "web"; nowUnixSec: 1900000000 }) {
 		t.Fail("token without aud must fail when audience option is set")
+	}
+}
+
+@Test
+fun TestStructuredJwtErrorKindsAndTraits(t: ^testing.Test) {
+	let e1 = JwtError.New(.InvalidAlgorithm, "alg rejected")
+	let e2 = JwtError.New(.InvalidAlgorithm, "alg rejected")
+	let e3 = JwtError.New(.Expired, "expired")
+	t.Assert(e1 == e2, "JwtError Eq should compare kind and message")
+	t.Assert(e1 != e3, "JwtError Eq should distinguish kinds")
+	t.Equal(e1.ToString(), "invalid_algorithm: alg rejected")
+	t.Equal(JwtErrorKind.LimitExceeded.ToString(), "limit_exceeded")
+
+	match ParseAlg("none") {
+		.Ok(_) => t.Fail("expected InvalidAlgorithm for none")
+		.Err(e) => t.Assert(e.kind == .InvalidAlgorithm, "want InvalidAlgorithm, got ${e.kind.ToString()}")
+	}
+	match Base64UrlDecode("Zg==") {
+		.Ok(_) => t.Fail("expected InvalidFormat for padded base64url")
+		.Err(e) => t.Assert(e.kind == .InvalidFormat, "want InvalidFormat, got ${e.kind.ToString()}")
+	}
+	match ExtractBearer("Basic abc") {
+		.Ok(_) => t.Fail("expected InvalidInput for Basic auth")
+		.Err(e) => t.Assert(e.kind == .InvalidInput, "want InvalidInput, got ${e.kind.ToString()}")
+	}
+
+	let secret = "structured-error-test-secret-32b"
+	let tok = Sign(.HS256, Claims{
+		iss: "idp"
+		sub: "u"
+		nbf: 1000
+		exp: 2000
+	}, secret)
+
+	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [] }) {
+		.Ok(_) => t.Fail("expected InvalidConfig for empty allowedAlgs")
+		.Err(e) => t.Assert(e.kind == .InvalidConfig, "want InvalidConfig, got ${e.kind.ToString()}")
+	}
+	match Verify(tok, "wrong-secret-xxxxxxxxxxxxxxxxxxx", VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1500 }) {
+		.Ok(_) => t.Fail("expected InvalidSignature for wrong secret")
+		.Err(e) => t.Assert(e.kind == .InvalidSignature, "want InvalidSignature, got ${e.kind.ToString()}")
+	}
+	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 2000 }) {
+		.Ok(_) => t.Fail("expected Expired at exp")
+		.Err(e) => t.Assert(e.kind == .Expired, "want Expired, got ${e.kind.ToString()}")
+	}
+	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 999 }) {
+		.Ok(_) => t.Fail("expected NotBefore before nbf")
+		.Err(e) => t.Assert(e.kind == .NotBefore, "want NotBefore, got ${e.kind.ToString()}")
+	}
+	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; issuer: "other"; nowUnixSec: 1500 }) {
+		.Ok(_) => t.Fail("expected InvalidClaims for wrong issuer")
+		.Err(e) => t.Assert(e.kind == .InvalidClaims, "want InvalidClaims, got ${e.kind.ToString()}")
+	}
+	match Verify(tok, "short", VerifyOptions{ allowedAlgs: [.HS256]; minKeyBytes: 32; nowUnixSec: 1500 }) {
+		.Ok(_) => t.Fail("expected InvalidKey for short HMAC key")
+		.Err(e) => t.Assert(e.kind == .InvalidKey, "want InvalidKey, got ${e.kind.ToString()}")
+	}
+	match DecodeJwsHeaderWithLimits(tok, 10) {
+		.Ok(_) => t.Fail("expected LimitExceeded for oversized token")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "want LimitExceeded, got ${e.kind.ToString()}")
 	}
 }
