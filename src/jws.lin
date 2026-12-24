@@ -2,6 +2,7 @@
 //! plus HMAC JWS verification with strict algorithm/key-type binding.
 
 import crypto
+import std.crypto as stdcrypto
 import std.json
 import tls
 
@@ -307,6 +308,16 @@ pub fun DecodeJwsHeaderWithLimits(token: String, maxTokenBytes: I64) -> JwsHeade
 	ParseJwsHeaderJson(rawHeader)
 }
 
+fun SliceToArray32(src: Slice[U8]) -> Array[U8, 32] {
+	var out: Array[U8, 32] = Array.Zero()
+	var i: I64 = 0
+	for i < 32 {
+		out[i] = src[i]
+		i += 1
+	}
+	out
+}
+
 /// Signs `claims` with Ed25519 (`alg = "EdDSA"`) using a 32-byte `seed32` and optional `kid`.
 pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> String ! String {
 	if seed32.Len() != 32 { return .Err("jwt: EdDSA seed must be 32 bytes") }
@@ -315,51 +326,13 @@ pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> String ! Str
 	let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
 	let signingInput = "${headerB64}.${payloadB64}"
-	let msgBytes = StringToBytes(signingInput)
-	let sig = try crypto.Ed25519Sign(seed32, msgBytes)
+	var seedArr = SliceToArray32(seed32.AsSlice())
+	let sigArr = stdcrypto.Ed25519Sign(seedArr, signingInput.Bytes())
+	stdcrypto.Zeroize(seedArr.AsSlice())
+	let sig = List[U8].WithCapacity(64)
+	sig.AppendSlice(sigArr.AsSlice())
 	let sigB64 = Base64UrlEncodeBytes(sig)
 	.Ok("${signingInput}.${sigB64}")
-}
-
-fun AppendDerPositiveInt(out: List[U8], raw: Slice[U8]) {
-	var start: I64 = 0
-	for start < raw.Len() && raw[start] == 0 as U8 {
-		start += 1
-	}
-	if start >= raw.Len() {
-		out.Push(0x02 as U8)
-		out.Push(0x01 as U8)
-		out.Push(0x00 as U8)
-		return
-	}
-	let len = raw.Len() - start
-	let pad = if raw[start] & 0x80 as U8 != 0 as U8 { 1 } else { 0 }
-	out.Push(0x02 as U8)
-	out.Push((len + pad) as U8)
-	if pad == 1 {
-		out.Push(0x00 as U8)
-	}
-	var j = start
-	for j < raw.Len() {
-		out.Push(raw[j])
-		j += 1
-	}
-}
-
-fun EcdsaP1363ToDer(sig: List[U8]) -> List[U8] ! String {
-	if sig.Len() != 64 {
-		return .Err("jwt: ES256 signature must be 64-byte IEEE P1363 (r||s)")
-	}
-	let rTlv: List[U8] = []
-	AppendDerPositiveInt(rTlv, sig[0..32])
-	let sTlv: List[U8] = []
-	AppendDerPositiveInt(sTlv, sig[32..64])
-	let bodyLen = rTlv.Len() + sTlv.Len()
-	if bodyLen >= 128 { return .Err("jwt: ES256 DER signature too long") }
-	let out: List[U8] = [0x30 as U8, bodyLen as U8]
-	out.AppendAll(rTlv)
-	out.AppendAll(sTlv)
-	.Ok(out)
 }
 
 fun ToLegacyHmacAlg(alg: JwsAlg) -> Alg {
@@ -391,7 +364,7 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 			if secret.Len() < opts.minKeyBytes {
 				return .Err("jwt: HMAC key too short for ${alg.ToString()}: got ${secret.Len()} bytes, minimum ${opts.minKeyBytes} bytes")
 			}
-			let expected = HmacBytes(ToLegacyHmacAlg(alg), secret, StringToBytes(split.signingInput))
+			let expected = HmacSliceBytes(ToLegacyHmacAlg(alg), secret.AsSlice(), split.signingInput.Bytes())
 			if !EqualBytes(split.sigBytes, expected) {
 				return .Err("jwt: signature verification failed")
 			}
@@ -403,6 +376,7 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 			if split.sigBytes.Len() != 64 {
 				return .Err("jwt: signature verification failed")
 			}
+			// Keep crypto.Ed25519VerifyStrict because std.crypto.Ed25519Verify does not reject small-order points.
 			let msg = StringToBytes(split.signingInput)
 			match crypto.Ed25519VerifyStrict(pubBytes, msg, split.sigBytes) {
 				.Ok(_) => {}
@@ -416,21 +390,23 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 			if split.sigBytes.Len() != 64 {
 				return .Err("jwt: signature verification failed")
 			}
-			let der = try EcdsaP1363ToDer(split.sigBytes)
-			let msg = StringToBytes(split.signingInput)
-			if !tls.EcdsaP256VerifySha256(pubKey, msg, der) {
+			let digest = stdcrypto.Sha256(split.signingInput.Bytes())
+			let sigSlice = split.sigBytes.AsSlice()
+			if !stdcrypto.EcdsaP256VerifyRaw(pubKey.AsSlice(), digest.AsSlice(), sigSlice[0..32], sigSlice[32..64]) {
 				return .Err("jwt: signature verification failed")
 			}
 		}
 		.RsaPub(pubKey) => {
-			let msg = StringToBytes(split.signingInput)
+			let msgSlice = split.signingInput.Bytes()
+			let sigSlice = split.sigBytes.AsSlice()
+			let stdPub = stdcrypto.RsaPublicKey{ n: pubKey.modulus; e: pubKey.exponent }
 			let ok = match alg {
-				.RS256 => tls.RsaPkcs1v15Verify(pubKey, .Sha256, msg, split.sigBytes)
-				.RS384 => tls.RsaPkcs1v15Verify(pubKey, .Sha384, msg, split.sigBytes)
-				.RS512 => tls.RsaPkcs1v15Verify(pubKey, .Sha512, msg, split.sigBytes)
-				.PS256 => tls.RsaPssVerify(pubKey, .Sha256, msg, split.sigBytes)
-				.PS384 => tls.RsaPssVerify(pubKey, .Sha384, msg, split.sigBytes)
-				.PS512 => tls.RsaPssVerify(pubKey, .Sha512, msg, split.sigBytes)
+				.RS256 => stdcrypto.RsaVerifyPkcs1v15Sha256(stdPub, msgSlice, sigSlice)
+				.RS384 => stdcrypto.RsaVerifyPkcs1v15Sha384(stdPub, msgSlice, sigSlice)
+				.RS512 => tls.RsaPkcs1v15Verify(pubKey, .Sha512, StringToBytes(split.signingInput), split.sigBytes)
+				.PS256 => stdcrypto.RsaVerifyPssSha256(stdPub, msgSlice, sigSlice)
+				.PS384 => stdcrypto.RsaVerifyPssSha384(stdPub, msgSlice, sigSlice)
+				.PS512 => tls.RsaPssVerify(pubKey, .Sha512, StringToBytes(split.signingInput), split.sigBytes)
 				_ => false
 			}
 			if !ok { return .Err("jwt: signature verification failed") }

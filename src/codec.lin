@@ -1,4 +1,3 @@
-import hmac
 import std.json
 
 // --- Header & Claims JSON Encoding / Decoding ---
@@ -261,9 +260,7 @@ pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) ->
 	let headerB64 = Base64UrlEncode(SerializeHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
 	let signingInput = "${headerB64}.${payloadB64}"
-	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
-	hasher.UpdateString(signingInput)
-	let mac = hasher.Finalize()
+	let mac = HmacSliceBytes(header.alg, secretBytes.AsSlice(), signingInput.Bytes())
 	let sigB64 = Base64UrlEncodeBytes(mac)
 	"${signingInput}.${sigB64}"
 }
@@ -279,9 +276,7 @@ pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[
 	let headerB64 = Base64UrlEncode(SerializeHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
 	let signingInput = "${headerB64}.${payloadB64}"
-	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
-	hasher.UpdateString(signingInput)
-	let mac = hasher.Finalize()
+	let mac = HmacSliceBytes(header.alg, secretBytes.AsSlice(), signingInput.Bytes())
 	let sigB64 = Base64UrlEncodeBytes(mac)
 	.Ok("${signingInput}.${sigB64}")
 }
@@ -366,9 +361,7 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	}
 
 	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
-	var hasher = hmac.HmacHasher.New(ToHmacAlg(header.alg), secretBytes)
-	hasher.UpdateString(token.Slice(0, parts.signingInputEnd))
-	let expectedMac = hasher.Finalize()
+	let expectedMac = HmacSliceBytes(header.alg, secretBytes.AsSlice(), token.Slice(0, parts.signingInputEnd).Bytes())
 	if !EqualBytes(sigBytes, expectedMac) {
 		return .Err("jwt: signature verification failed")
 	}

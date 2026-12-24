@@ -1,7 +1,7 @@
 //! Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS256/HS384/HS512),
 //! claims validation, RFC 4648 §5 Base64URL encoding/decoding, and OAuth2 Bearer extraction.
 
-import hmac
+import std.crypto
 import std.encoding
 import std.json
 import std.time
@@ -28,7 +28,7 @@ pub fun BytesToString(bytes: List[U8]) -> String {
 
 /// Compares two byte slices in constant time without early-exit branches on byte differences.
 pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool {
-	hmac.EqualBytes(a, b)
+	crypto.ConstantTimeEq(a.AsSlice(), b.AsSlice())
 }
 
 // --- RFC 4648 §5 Base64URL (unpadded '-' and '_') via std.encoding ---
@@ -162,19 +162,34 @@ def Alg: ToString {
 	}
 }
 
-// --- RFC 2104 HMAC via lin-community/hmac ---
+// --- RFC 2104 HMAC via std.crypto ---
 
-fun ToHmacAlg(alg: Alg) -> hmac.HmacAlg {
+fun HmacSliceBytes(alg: Alg, key: Slice[U8], msg: Slice[U8]) -> List[U8] {
 	match alg {
-		.HS256 => .Sha256
-		.HS384 => .Sha384
-		.HS512 => .Sha512
+		.HS256 => {
+			let mac = crypto.HmacSha256(key, msg)
+			let out = List[U8].WithCapacity(32)
+			out.AppendSlice(mac.AsSlice())
+			out
+		}
+		.HS384 => {
+			let mac = crypto.HmacSha384(key, msg)
+			let out = List[U8].WithCapacity(48)
+			out.AppendSlice(mac.AsSlice())
+			out
+		}
+		.HS512 => {
+			let mac = crypto.HmacSha512(key, msg)
+			let out = List[U8].WithCapacity(64)
+			out.AppendSlice(mac.AsSlice())
+			out
+		}
 	}
 }
 
 /// Computes the byte-safe RFC 2104 HMAC digest for `alg` over `msg` using `key`.
 pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8] {
-	hmac.Hmac(ToHmacAlg(alg), key, msg)
+	HmacSliceBytes(alg, key.AsSlice(), msg.AsSlice())
 }
 
 // --- Strict RFC 8259 JSON Parsing & Deterministic Serialization (std.json v2 value types) ---
