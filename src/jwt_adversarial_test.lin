@@ -1,0 +1,82 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestJwtSimdBoundaryAndSecurityInvariants(t: ^testing.Test) {
+	// Exercise 0/1/7/8/15/16/17/31/32/33B Base64URL SIMD whitespace scan boundaries.
+	for n in [0, 1, 7, 8, 15, 16, 17, 31, 32, 33] {
+		let raw = List[U8].WithCapacity(n)
+		for i in 0..n {
+			raw.Push((i * 13 + 5 & 0xFF) as U8)
+		}
+		let enc = Base64UrlEncodeBytes(raw)
+		let dec = Base64UrlDecodeBytes(enc).Ok() ?? []
+		t.Equal(dec.Len(), n)
+		// Whitespace injected at tail must always be rejected.
+		for ws in [" ", "\t", "\n", "\r"] {
+			t.Assert(Base64UrlDecodeBytes(enc + ws).IsErr(), "whitespace accepted at len=" + n.ToString())
+			t.Assert(Base64UrlDecodeBytes(ws + enc).IsErr(), "leading whitespace accepted at len=" + n.ToString())
+		}
+	}
+
+	// Verify serialized claims with special JSON characters (quotes, backslashes, control chars) round-trip identically.
+	let secret = "super-secret-key-for-jwt-roundtrip-testing"
+	let claims = Claims{
+		iss: #"https://issuer.example/"quoted"\path"#
+		sub: "user\nline\t1"
+		aud: ["app-1", #"app-"2""#]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+		jti: "id-123"
+	}
+		.WithStr("note", "hello \"world\" \\ \r\n")
+		.WithInt("rank", 7)
+		.WithBool("ok", true)
+
+	let tok = SignWithHeader(Header.WithKid(.HS256, "kid\"1"), claims, StringToBytes(secret))
+	let opts = VerifyOptions{
+		allowedAlgs: [.HS256]
+		issuer: #"https://issuer.example/"quoted"\path"#
+		audience: #"app-"2""#
+		nowUnixSec: 1950000000
+	}
+	let decoded = match Verify(tok, secret, opts) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail("escaped JWT failed verify: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(decoded.header.kid, "kid\"1")
+	t.Equal(decoded.claims.sub, "user\nline\t1")
+	t.Equal(decoded.claims.GetStrOr("note", ""), "hello \"world\" \\ \r\n")
+	t.Equal(decoded.claims.GetIntOr("rank", 0), 7)
+
+	// Zero-extra fast path matches Verify round-trip as well.
+	let simpleClaims = Claims{
+		iss: "https://auth.example"
+		sub: "u-1"
+		aud: ["api"]
+		exp: 2000000000
+		nbf: 1900000000
+		iat: 1900000000
+		jti: "j-1"
+	}
+	let simpleTok = Sign(.HS256, simpleClaims, secret)
+	t.Assert(Verify(simpleTok, secret, VerifyOptions{
+		allowedAlgs: [.HS256]
+		issuer: "https://auth.example"
+		audience: "api"
+		nowUnixSec: 1950000000
+	}).IsOk())
+
+	// Security red lines: alg:none, extra dot, tampered signature, expired token all rejected.
+	let noneHdr = Base64UrlEncode(#"{"alg":"none","typ":"JWT"}"#)
+	let payloadB64 = Base64UrlEncode(#"{"sub":"admin"}"#)
+	t.Assert(Verify(noneHdr + "." + payloadB64 + ".sig", secret, VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }).IsErr())
+	t.Assert(Verify(simpleTok + ".extra", secret, VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }).IsErr())
+	t.Assert(Verify(simpleTok, secret + "x", VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }).IsErr())
+	t.Assert(Verify(simpleTok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 2000000001 }).IsErr())
+}

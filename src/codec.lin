@@ -1,52 +1,142 @@
+import core.bits
+import core.simd
 import std.json
 
 // --- Header & Claims JSON Encoding / Decoding ---
 
+fun SerializeHeaderFields(algName: String, typ: String, kid: String) -> String {
+	// Lexicographical key order: "alg", "kid" (optional), "typ" (optional).
+	let sb = StringBuilder.WithCapacity(32 + algName.Len() + kid.Len() + typ.Len())
+	sb.Append(#"{"alg":""#)
+	sb.Append(algName)
+	sb.AppendByte(b'"')
+	if kid.Len() > 0 {
+		sb.Append(#","kid":"#)
+		AppendJsonString(sb, kid)
+	}
+	if typ.Len() > 0 {
+		sb.Append(#","typ":"#)
+		AppendJsonString(sb, typ)
+	}
+	sb.AppendByte(b'}')
+	sb.Build()
+}
+
 fun SerializeHeader(header: Header) -> String {
-	let obj: Map[String, json.Value] = [:]
-	if header.typ.Len() > 0 {
-		obj.Set("typ", json.Value.Str(header.typ))
+	SerializeHeaderFields(header.alg.ToString(), header.typ, header.kid)
+}
+
+fun SerializeClaimsNoExtra(claims: Claims) -> String {
+	// Lexicographical key order: "aud", "exp", "iat", "iss", "jti", "nbf", "sub".
+	let sb = StringBuilder.WithCapacity(160)
+	sb.AppendByte(b'{')
+	var first = true
+	if claims.aud.Len() == 1 {
+		sb.Append(#""aud":"#)
+		AppendJsonString(sb, claims.aud[0])
+		first = false
+	} else if claims.aud.Len() > 1 {
+		sb.Append(#""aud":["#)
+		var i: I64 = 0
+		for i < claims.aud.Len() {
+			if i > 0 {
+				sb.AppendByte(b',')
+			}
+			AppendJsonString(sb, claims.aud[i])
+			i += 1
+		}
+		sb.AppendByte(b']')
+		first = false
 	}
-	obj.Set("alg", json.Value.Str(header.alg.ToString()))
-	if header.kid.Len() > 0 {
-		obj.Set("kid", json.Value.Str(header.kid))
+	if claims.exp != 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""exp":"#)
+		sb.AppendI64(claims.exp)
+		first = false
 	}
-	StringifyJsonObject(obj)
+	if claims.iat != 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""iat":"#)
+		sb.AppendI64(claims.iat)
+		first = false
+	}
+	if claims.iss.Len() > 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""iss":"#)
+		AppendJsonString(sb, claims.iss)
+		first = false
+	}
+	if claims.jti.Len() > 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""jti":"#)
+		AppendJsonString(sb, claims.jti)
+		first = false
+	}
+	if claims.nbf != 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""nbf":"#)
+		sb.AppendI64(claims.nbf)
+		first = false
+	}
+	if claims.sub.Len() > 0 {
+		if !first {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""sub":"#)
+		AppendJsonString(sb, claims.sub)
+	}
+	sb.AppendByte(b'}')
+	sb.Build()
+}
+
+fun AppendJsonValueCompact(sb: StringBuilder, v: json.Value) {
+	match v {
+		.Null => sb.Append("null")
+		.Bool(b) => sb.Append(if b { "true" } else { "false" })
+		.Int(n) => sb.AppendI64(n)
+		.Str(s) => AppendJsonString(sb, s)
+		_ => sb.Append(v.StringifyWith(json.StringifyConfig{ sortKeys: true }))
+	}
 }
 
 fun SerializeClaims(claims: Claims) -> String {
-	let obj: Map[String, json.Value] = [:]
-	if claims.iss.Len() > 0 {
-		obj.Set("iss", json.Value.Str(claims.iss))
+	if claims.extra.Len() == 0 {
+		return SerializeClaimsNoExtra(claims)
 	}
-	if claims.sub.Len() > 0 {
-		obj.Set("sub", json.Value.Str(claims.sub))
-	}
-	if claims.aud.Len() == 1 {
-		obj.Set("aud", json.Value.Str(claims.aud[0]))
-	} else if claims.aud.Len() > 1 {
-		let audItems: List[json.Value] = []
-		for a in claims.aud {
-			audItems.Push(json.Value.Str(a))
-		}
-		obj.Set("aud", json.Value.Arr(audItems))
+	let keys: List[String] = List[String].WithCapacity(7 + claims.extra.Len())
+	if claims.aud.Len() > 0 {
+		keys.Push("aud")
 	}
 	if claims.exp != 0 {
-		obj.Set("exp", json.Value.Int(claims.exp))
-	}
-	if claims.nbf != 0 {
-		obj.Set("nbf", json.Value.Int(claims.nbf))
+		keys.Push("exp")
 	}
 	if claims.iat != 0 {
-		obj.Set("iat", json.Value.Int(claims.iat))
+		keys.Push("iat")
+	}
+	if claims.iss.Len() > 0 {
+		keys.Push("iss")
 	}
 	if claims.jti.Len() > 0 {
-		obj.Set("jti", json.Value.Str(claims.jti))
+		keys.Push("jti")
 	}
-
+	if claims.nbf != 0 {
+		keys.Push("nbf")
+	}
+	if claims.sub.Len() > 0 {
+		keys.Push("sub")
+	}
 	let extraKeys = claims.extra.Keys()
 	for k in extraKeys {
-		// Skip keys already emitted from the typed registered-claim fields.
 		if k == "iss" && claims.iss.Len() > 0 {
 			continue
 		}
@@ -68,12 +158,53 @@ fun SerializeClaims(claims: Claims) -> String {
 		if k == "jti" && claims.jti.Len() > 0 {
 			continue
 		}
-		if let .Some(v) = claims.extra.Get(k) {
-			obj.Set(k, v)
-		}
+		keys.Push(k)
 	}
-	// Deterministic output: StringifyWith(sortKeys: true) sorts all object keys.
-	StringifyJsonObject(obj)
+	keys.Sort()
+	let sb = StringBuilder.WithCapacity(256)
+	sb.AppendByte(b'{')
+	var i: I64 = 0
+	for i < keys.Len() {
+		let k = keys[i]
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		AppendJsonString(sb, k)
+		sb.AppendByte(b':')
+		if k == "iss" && claims.iss.Len() > 0 {
+			AppendJsonString(sb, claims.iss)
+		} else if k == "sub" && claims.sub.Len() > 0 {
+			AppendJsonString(sb, claims.sub)
+		} else if k == "jti" && claims.jti.Len() > 0 {
+			AppendJsonString(sb, claims.jti)
+		} else if k == "exp" && claims.exp != 0 {
+			sb.AppendI64(claims.exp)
+		} else if k == "nbf" && claims.nbf != 0 {
+			sb.AppendI64(claims.nbf)
+		} else if k == "iat" && claims.iat != 0 {
+			sb.AppendI64(claims.iat)
+		} else if k == "aud" && claims.aud.Len() > 0 {
+			if claims.aud.Len() == 1 {
+				AppendJsonString(sb, claims.aud[0])
+			} else {
+				sb.AppendByte(b'[')
+				var j: I64 = 0
+				for j < claims.aud.Len() {
+					if j > 0 {
+						sb.AppendByte(b',')
+					}
+					AppendJsonString(sb, claims.aud[j])
+					j += 1
+				}
+				sb.AppendByte(b']')
+			}
+		} else if let .Some(v) = claims.extra.Get(k) {
+			AppendJsonValueCompact(sb, v)
+		}
+		i += 1
+	}
+	sb.AppendByte(b'}')
+	sb.Build()
 }
 
 fun ParseHeaderJson(rawJson: String) -> Header ! JwtError {
@@ -241,20 +372,47 @@ struct TokenParts {
 }
 
 fun SplitCompactToken(token: String) -> TokenParts ! JwtError {
+	let raw = token.Bytes()
+	let n = raw.Len()
 	var firstDot: I64 = -1
 	var secondDot: I64 = -1
 	var i: I64 = 0
-	for i < token.Len() {
-		if token.ByteAt(i) == b'.' {
-			if firstDot < 0 {
-				firstDot = i
-			} else if secondDot < 0 {
-				secondDot = i
-			} else {
-				return .Err(JwtError.New(.InvalidFormat, "jwt: invalid compact JWT format (expected 3 segments)"))
+	// SAFETY: `0 <= i <= n == raw.Len()`; SIMD loads check overflow-safe subtraction `n - i >= 16`.
+	fixed (raw) {
+		unsafe {
+			let p = raw.AsPtr()
+			if n >= 16 {
+				let vDot = simd.U8x16.Splat(b'.')
+				for n - i >= 16 {
+					var m = simd.U8x16.Load(p + i).EqMask(vDot)
+					for m != 0u32 {
+						let off = bits.TrailingZeros32(m)
+						let pos = i + off
+						if firstDot < 0 {
+							firstDot = pos
+						} else if secondDot < 0 {
+							secondDot = pos
+						} else {
+							return .Err(JwtError.New(.InvalidFormat, "jwt: invalid compact JWT format (expected 3 segments)"))
+						}
+						m = m & m - 1u32
+					}
+					i += 16
+				}
+			}
+			for i < n {
+				if *(p + i) == b'.' {
+					if firstDot < 0 {
+						firstDot = i
+					} else if secondDot < 0 {
+						secondDot = i
+					} else {
+						return .Err(JwtError.New(.InvalidFormat, "jwt: invalid compact JWT format (expected 3 segments)"))
+					}
+				}
+				i += 1
 			}
 		}
-		i += 1
 	}
 	if firstDot <= 0 || secondDot <= firstDot + 1 {
 		return .Err(JwtError.New(.InvalidFormat, "jwt: invalid compact JWT format (expected non-empty header and payload segments)"))
@@ -262,23 +420,32 @@ fun SplitCompactToken(token: String) -> TokenParts ! JwtError {
 	.Ok(TokenParts{
 		headerB64: token.Slice(0, firstDot)
 		payloadB64: token.Slice(firstDot + 1, secondDot)
-		sigB64: token.Slice(secondDot + 1, token.Len())
+		sigB64: token.Slice(secondDot + 1, n)
 		signingInputEnd: secondDot
 	})
 }
 
 // --- Signing, Unverified Inspection, & Constant-Time Verification ---
 
+fun SignWithHeaderSlice(header: Header, claims: Claims, secret: Slice[U8]) -> String {
+	let headerB64 = Base64UrlEncode(SerializeHeader(header))
+	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
+	let sigB64Cap = (header.alg.MacSize() * 4 + 2) / 3
+	let buf = List[U8].WithCapacity(headerB64.Len() + 1 + payloadB64.Len() + 1 + sigB64Cap)
+	buf.AppendSlice(headerB64.Bytes())
+	buf.Push(b'.')
+	buf.AppendSlice(payloadB64.Bytes())
+	let sigB64 = HmacBase64Url(header.alg, secret, buf.AsSlice())
+	buf.Push(b'.')
+	buf.AppendSlice(sigB64.Bytes())
+	String.FromBytes(buf.AsSlice())
+}
+
 /// Signs `claims` with `header` and raw `secretBytes`, returning a compact JWS (`header.payload.signature`).
 ///
 /// Equivalent to `SignWithHeaderOptions` with default `SignOptions` (`minKeyBytes = 0`).
 pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) -> String {
-	let headerB64 = Base64UrlEncode(SerializeHeader(header))
-	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
-	let signingInput = "${headerB64}.${payloadB64}"
-	let mac = HmacSliceBytes(header.alg, secretBytes.AsSlice(), signingInput.Bytes())
-	let sigB64 = Base64UrlEncodeBytes(mac)
-	"${signingInput}.${sigB64}"
+	SignWithHeaderSlice(header, claims, secretBytes.AsSlice())
 }
 
 /// Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
@@ -299,17 +466,12 @@ pub fun SignWithHeaderOptions(
 			"jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})",
 		))
 	}
-	let headerB64 = Base64UrlEncode(SerializeHeader(header))
-	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
-	let signingInput = "${headerB64}.${payloadB64}"
-	let mac = HmacSliceBytes(header.alg, secretBytes.AsSlice(), signingInput.Bytes())
-	let sigB64 = Base64UrlEncodeBytes(mac)
-	.Ok("${signingInput}.${sigB64}")
+	.Ok(SignWithHeaderSlice(header, claims, secretBytes.AsSlice()))
 }
 
 /// Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes`.
 pub fun SignBytes(alg: Alg, claims: Claims, secretBytes: List[U8]) -> String {
-	SignWithHeader(Header.New(alg), claims, secretBytes)
+	SignWithHeaderSlice(Header.New(alg), claims, secretBytes.AsSlice())
 }
 
 /// Signs `claims` using `alg` (`typ = "JWT"`) and raw `secretBytes` under `opts`,
@@ -320,13 +482,25 @@ pub fun SignBytesWithOptions(alg: Alg, claims: Claims, secretBytes: List[U8], op
 
 /// Signs `claims` using `alg` (`typ = "JWT"`) and `secret`.
 pub fun Sign(alg: Alg, claims: Claims, secret: String) -> String {
-	SignWithHeader(Header.New(alg), claims, StringToBytes(secret))
+	SignWithHeaderSlice(Header.New(alg), claims, secret.Bytes())
 }
 
 /// Signs `claims` using `alg` (`typ = "JWT"`) and `secret` under `opts`,
 /// enforcing `opts.minKeyBytes`.
 pub fun SignWithOptions(alg: Alg, claims: Claims, secret: String, opts: SignOptions) -> String ! JwtError {
-	SignWithHeaderOptions(Header.New(alg), claims, StringToBytes(secret), opts)
+	let header = Header.New(alg)
+	if opts.minKeyBytes < 0 {
+		return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
+	}
+	let secretSlice = secret.Bytes()
+	if secretSlice.Len() < opts.minKeyBytes {
+		let algName = header.alg.ToString()
+		return .Err(JwtError.New(
+			.InvalidKey,
+			"jwt: HMAC key too short for ${algName}: got ${secretSlice.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})",
+		))
+	}
+	.Ok(SignWithHeaderSlice(header, claims, secretSlice))
 }
 
 /// Decodes a compact JWT **without verifying its signature or validating time/identity claims**.
@@ -364,12 +538,7 @@ fun AlgInList(alg: Alg, list: List[Alg]) -> Bool {
 	false
 }
 
-/// Verifies `token` against raw `secretBytes` and `opts`:
-/// 1. Validates compact 3-segment structure and non-empty signature.
-/// 2. Parses JOSE header, rejecting `"none"`/`"crit"` and verifying `header.alg` is in `opts.allowedAlgs`.
-/// 3. Authenticates the HMAC signature over `<header>.<payload>` in constant time BEFORE parsing payload JSON.
-/// 4. Parses claims and validates `exp`, `nbf` (with `opts.leewaySec`), and `iss`/`sub`/`aud` when specified.
-pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -> DecodedToken ! JwtError {
+fun VerifySlice(token: String, secret: Slice[U8], opts: VerifyOptions) -> DecodedToken ! JwtError {
 	if opts.allowedAlgs.Len() == 0 {
 		return .Err(JwtError.New(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
 	}
@@ -389,17 +558,16 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	if !AlgInList(header.alg, opts.allowedAlgs) {
 		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: algorithm '${header.alg.ToString()}' is not in allowedAlgs"))
 	}
-	if secretBytes.Len() < opts.minKeyBytes {
+	if secret.Len() < opts.minKeyBytes {
 		let algName = header.alg.ToString()
 		return .Err(JwtError.New(
 			.InvalidKey,
-			"jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})",
+			"jwt: HMAC key too short for ${algName}: got ${secret.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})",
 		))
 	}
 
 	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
-	let expectedMac = HmacSliceBytes(header.alg, secretBytes.AsSlice(), token.Slice(0, parts.signingInputEnd).Bytes())
-	if !EqualBytes(sigBytes, expectedMac) {
+	if !HmacVerifyConstantTime(header.alg, secret, token.Bytes()[0..parts.signingInputEnd], sigBytes.AsSlice()) {
 		return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
 	}
 
@@ -450,9 +618,18 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	})
 }
 
+/// Verifies `token` against raw `secretBytes` and `opts`:
+/// 1. Validates compact 3-segment structure and non-empty signature.
+/// 2. Parses JOSE header, rejecting `"none"`/`"crit"` and verifying `header.alg` is in `opts.allowedAlgs`.
+/// 3. Authenticates the HMAC signature over `<header>.<payload>` in constant time BEFORE parsing payload JSON.
+/// 4. Parses claims and validates `exp`, `nbf` (with `opts.leewaySec`), and `iss`/`sub`/`aud` when specified.
+pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -> DecodedToken ! JwtError {
+	VerifySlice(token, secretBytes.AsSlice(), opts)
+}
+
 /// Verifies `token` against `secret` and `opts` in constant time and validates configured claims.
 pub fun Verify(token: String, secret: String, opts: VerifyOptions) -> DecodedToken ! JwtError {
-	VerifyBytes(token, StringToBytes(secret), opts)
+	VerifySlice(token, secret.Bytes(), opts)
 }
 
 /// Convenience helper that verifies an `HS256` JWT against `secret` (enforcing `exp` and `nbf`

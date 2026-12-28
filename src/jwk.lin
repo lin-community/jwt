@@ -219,9 +219,10 @@ fun ParseJwkEc(entries: Map[String, json.Value], crv: String) -> VerifyKey ! Jwt
 	if x.Len() != 32 || y.Len() != 32 {
 		return .Err(JwtError.New(.InvalidKey, "jwt: EC P-256 JWK coordinates must be 32 bytes each"))
 	}
-	let pubKey: List[U8] = [0x04 as U8]
-	pubKey.AppendAll(x)
-	pubKey.AppendAll(y)
+	let pubKey: List[U8] = List[U8].WithCapacity(65)
+	pubKey.Push(0x04 as U8)
+	pubKey.AppendSlice(x.AsSlice())
+	pubKey.AppendSlice(y.AsSlice())
 	.Ok(.EcdsaP256Pub(pubKey))
 }
 
@@ -316,7 +317,7 @@ pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> JwkSet ! Jw
 	if items.Len() > limits.maxJwksKeys {
 		return .Err(JwtError.New(.LimitExceeded, "jwt: JWKS exceeds maxJwksKeys limit (${limits.maxJwksKeys})"))
 	}
-	var out = JwkSet.New()
+	var out = JwkSet{ keys: List[Jwk].WithCapacity(items.Len()) }
 	for item in items {
 		let jwk = try ParseJwkValue(item)
 		out.Add(jwk)

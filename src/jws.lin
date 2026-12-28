@@ -2,6 +2,7 @@
 //! plus HMAC JWS verification with strict algorithm/key-type binding.
 
 import std.crypto as stdcrypto
+import std.encoding
 import std.json
 import tls
 
@@ -234,15 +235,7 @@ fun IsSafeJwsKid(kid: String) -> Bool {
 }
 
 fun SerializeJwsHeader(header: JwsHeader) -> String {
-	let obj: Map[String, json.Value] = [:]
-	if header.typ.Len() > 0 {
-		obj.Set("typ", json.Value.Str(header.typ))
-	}
-	obj.Set("alg", json.Value.Str(header.alg.ToString()))
-	if header.kid.Len() > 0 {
-		obj.Set("kid", json.Value.Str(header.kid))
-	}
-	StringifyJsonObject(obj)
+	SerializeHeaderFields(header.alg.ToString(), header.typ, header.kid)
 }
 
 fun ParseJwsHeaderJson(rawJson: String) -> JwsHeader ! JwtError {
@@ -370,14 +363,17 @@ pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> String ! Jwt
 	let header = JwsHeader{ alg: .EdDSA; typ: "JWT"; kid: kid }
 	let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
-	let signingInput = "${headerB64}.${payloadB64}"
+	let buf = List[U8].WithCapacity(headerB64.Len() + 1 + payloadB64.Len() + 1 + 86)
+	buf.AppendSlice(headerB64.Bytes())
+	buf.Push(b'.')
+	buf.AppendSlice(payloadB64.Bytes())
 	let seedArr = SliceToArray32(seed32.AsSlice())
-	let sigArr = stdcrypto.Ed25519Sign(seedArr, signingInput.Bytes())
+	let sigArr = stdcrypto.Ed25519Sign(seedArr, buf.AsSlice())
 	stdcrypto.Zeroize(seedArr.AsSlice())
-	let sig = List[U8].WithCapacity(64)
-	sig.AppendSlice(sigArr.AsSlice())
-	let sigB64 = Base64UrlEncodeBytes(sig)
-	.Ok("${signingInput}.${sigB64}")
+	let sigB64 = encoding.Base64UrlEncode(sigArr.AsSlice())
+	buf.Push(b'.')
+	buf.AppendSlice(sigB64.Bytes())
+	.Ok(String.FromBytes(buf.AsSlice()))
 }
 
 fun ToLegacyHmacAlg(alg: JwsAlg) -> Alg {
@@ -414,8 +410,12 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 					"jwt: HMAC key too short for ${alg.ToString()}: got ${secret.Len()} bytes, minimum ${opts.minKeyBytes} bytes",
 				))
 			}
-			let expected = HmacSliceBytes(ToLegacyHmacAlg(alg), secret.AsSlice(), split.signingInput.Bytes())
-			if !EqualBytes(split.sigBytes, expected) {
+			if !HmacVerifyConstantTime(
+					ToLegacyHmacAlg(alg),
+					secret.AsSlice(),
+					split.signingInput.Bytes(),
+					split.sigBytes.AsSlice(),
+				) {
 				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
 			}
 		}

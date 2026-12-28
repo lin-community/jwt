@@ -1,6 +1,7 @@
 //! Pure-Lin RFC 7519 JSON Web Token (JWT) signing, constant-time verification (HS256/HS384/HS512),
 //! claims validation, RFC 4648 §5 Base64URL encoding/decoding, and OAuth2 Bearer extraction.
 
+import core.simd
 import std.crypto
 import std.encoding
 import std.json
@@ -62,12 +63,33 @@ fun Base64UrlErrorMessage(e: encoding.EncodingError) -> String {
 /// `std.encoding.Base64UrlDecode`, which ignores ASCII whitespace), invalid lengths,
 /// and non-canonical non-zero trailing bits.
 pub fun Base64UrlDecodeBytes(s: String) -> List[U8] ! JwtError {
+	let raw = s.Bytes()
+	let n = raw.Len()
 	var i: I64 = 0
-	for i < s.Len() {
-		if IsBase64UrlWhitespace(s.ByteAt(i)) {
-			return .Err(JwtError.New(.InvalidFormat, "jwt: invalid base64url character"))
+	// SAFETY: `0 <= i <= n == raw.Len()`; SIMD loads check overflow-safe subtraction `n - i >= 16`.
+	fixed (raw) {
+		unsafe {
+			let p = raw.AsPtr()
+			if n >= 16 {
+				let vSp = simd.U8x16.Splat(b' ')
+				let vTab = simd.U8x16.Splat(b'\t')
+				let vLf = simd.U8x16.Splat(b'\n')
+				let vCr = simd.U8x16.Splat(b'\r')
+				for n - i >= 16 {
+					let v = simd.U8x16.Load(p + i)
+					if (v.EqMask(vSp) | v.EqMask(vTab) | v.EqMask(vLf) | v.EqMask(vCr)) != 0u32 {
+						return .Err(JwtError.New(.InvalidFormat, "jwt: invalid base64url character"))
+					}
+					i += 16
+				}
+			}
+			for i < n {
+				if IsBase64UrlWhitespace(*(p + i)) {
+					return .Err(JwtError.New(.InvalidFormat, "jwt: invalid base64url character"))
+				}
+				i += 1
+			}
 		}
-		i += 1
 	}
 	match encoding.Base64UrlDecode(s) {
 		.Ok(bytes) => .Ok(bytes)
@@ -202,6 +224,65 @@ fun HmacSliceBytes(alg: Alg, key: Slice[U8], msg: Slice[U8]) -> List[U8] {
 /// Computes the byte-safe RFC 2104 HMAC digest for `alg` over `msg` using `key`.
 pub fun HmacBytes(alg: Alg, key: List[U8], msg: List[U8]) -> List[U8] {
 	HmacSliceBytes(alg, key.AsSlice(), msg.AsSlice())
+}
+
+/// Computes the HMAC tag on the stack and encodes it directly as Base64URL with zero intermediate `List[U8]`.
+fun HmacBase64Url(alg: Alg, key: Slice[U8], msg: Slice[U8]) -> String {
+	match alg {
+		.HS256 => {
+			let mac = crypto.HmacSha256(key, msg)
+			encoding.Base64UrlEncode(mac.AsSlice())
+		}
+		.HS384 => {
+			let mac = crypto.HmacSha384(key, msg)
+			encoding.Base64UrlEncode(mac.AsSlice())
+		}
+		.HS512 => {
+			let mac = crypto.HmacSha512(key, msg)
+			encoding.Base64UrlEncode(mac.AsSlice())
+		}
+	}
+}
+
+/// Computes the HMAC tag on the stack and compares it to `sig` in constant time (`crypto.ConstantTimeEq`).
+fun HmacVerifyConstantTime(alg: Alg, key: Slice[U8], msg: Slice[U8], sig: Slice[U8]) -> Bool {
+	match alg {
+		.HS256 => {
+			let mac = crypto.HmacSha256(key, msg)
+			crypto.ConstantTimeEq(sig, mac.AsSlice())
+		}
+		.HS384 => {
+			let mac = crypto.HmacSha384(key, msg)
+			crypto.ConstantTimeEq(sig, mac.AsSlice())
+		}
+		.HS512 => {
+			let mac = crypto.HmacSha512(key, msg)
+			crypto.ConstantTimeEq(sig, mac.AsSlice())
+		}
+	}
+}
+
+/// Appends a JSON-escaped string (including surrounding quotes) matching `std.json.Value.Str.Stringify()`.
+fun AppendJsonString(sb: StringBuilder, s: String) {
+	let raw = s.Bytes()
+	let n = raw.Len()
+	var needsEscape = false
+	var i: I64 = 0
+	for i < n {
+		let b = raw[i]
+		if b < 0x20u8 || b == b'"' || b == b'\\' {
+			needsEscape = true
+			break
+		}
+		i += 1
+	}
+	if !needsEscape {
+		sb.AppendByte(b'"')
+		sb.Append(s)
+		sb.AppendByte(b'"')
+		return
+	}
+	sb.Append(json.Value.Str(s).Stringify())
 }
 
 // --- Strict RFC 8259 JSON Parsing & Deterministic Serialization (std.json v2 value types) ---
