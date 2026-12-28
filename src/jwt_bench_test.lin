@@ -1,6 +1,6 @@
 @file:When(BuildTarget.IS_TEST)
 
-import crypto
+import std.crypto as stdcrypto
 import std.encoding
 import std.testing
 
@@ -23,21 +23,24 @@ fun BenchClaimsTest() -> Claims {
 		nbf: 1900000000
 		exp: 2000000000
 		jti: "bench-token-001"
-	}.WithStr("role", "admin").WithInt("org_id", 7).WithBool("mfa", true)
+	}
+		.WithStr("role", "admin")
+		.WithInt("org_id", 7)
+		.WithBool("mfa", true)
 }
 
 @Bench
 fun BenchSignHs256(b: ^testing.Bench) {
 	let claims = BenchClaimsTest()
 	let secret = "bench-secret-key-256-bit-material"
-	b.Iter(() => { b.Keep(Sign(.HS256, claims, secret)) })
+	b.Iter { => b.Keep(Sign(.HS256, claims, secret)) }
 }
 
 @Bench
 fun BenchSignHs512(b: ^testing.Bench) {
 	let claims = BenchClaimsTest()
 	let secret = "bench-secret-key-512-bit-material-for-hmac-sha512-0123456789abcdef0123456789abcdef"
-	b.Iter(() => { b.Keep(Sign(.HS512, claims, secret)) })
+	b.Iter { => b.Keep(Sign(.HS512, claims, secret)) }
 }
 
 @Bench
@@ -51,7 +54,7 @@ fun BenchVerifyHs256(b: ^testing.Bench) {
 		audience: "dashboard"
 		nowUnixSec: 1900000000
 	}
-	b.Iter(() => { b.Keep(Verify(token, secret, opts)) })
+	b.Iter { => b.Keep(Verify(token, secret, opts)) }
 }
 
 @Bench
@@ -65,12 +68,12 @@ fun BenchVerifyHs512(b: ^testing.Bench) {
 		audience: "dashboard"
 		nowUnixSec: 1900000000
 	}
-	b.Iter(() => { b.Keep(Verify(token, secret, opts)) })
+	b.Iter { => b.Keep(Verify(token, secret, opts)) }
 }
 
 @Bench
 fun BenchClaimsBuilder50(b: ^testing.Bench) {
-	b.Iter(() => {
+	b.Iter { =>
 		var builder = ClaimsBuilder.New()
 		builder.SetSub("bench-user")
 		builder.SetExp(2000000000)
@@ -80,35 +83,53 @@ fun BenchClaimsBuilder50(b: ^testing.Bench) {
 			i += 1
 		}
 		b.Keep(builder.Build())
-	})
+	}
 }
 
 @Bench
 fun BenchBase64UrlEncode1KB(b: ^testing.Bench) {
 	let data = BenchBytesTest(1024)
 	b.SetBytes(1024)
-	b.Iter(() => { b.Keep(Base64UrlEncodeBytes(data)) })
+	b.Iter { => b.Keep(Base64UrlEncodeBytes(data)) }
 }
 
 @Bench
 fun BenchBase64UrlDecode1KB(b: ^testing.Bench) {
 	let encoded = Base64UrlEncodeBytes(BenchBytesTest(1024))
 	b.SetBytes(1024)
-	b.Iter(() => { b.Keep(Base64UrlDecodeBytes(encoded)) })
+	b.Iter { => b.Keep(Base64UrlDecodeBytes(encoded)) }
 }
 
 const BENCH_ED_SEED_HEX: String = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-const BENCH_ED_XS: List[String] = ["iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w", "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q", "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E", "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw", "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E", "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc", "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw", "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o", "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg", "Q6cucUQBdi32a2jCbfvfJoKq7J8kdOykYT5CSg-6_Tw", "Zr5-Myx6RTMyvZ0Kf32wVfXF7xoGraZtmLOftoEMRzo", "C1E62bSSQBXKCQLtB5BE06xdvsIwbwaUjBDajrbjny0", "kaKKC3Q4FZOk2UaVeSCJJq_IrYLIg5t2RDWbnrqaSzo", "C-71qeZ55qPhNP4ng3v_MsfLX11E6gm8sOVCutakwMw", "2b8hSHSKhcidparY7gsPwtEF_TnUGkx5ZTY1TwrikAw", "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ"]
+const BENCH_ED_XS: List[String] = [
+	"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+	"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+	"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+	"ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+	"bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+	"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc",
+	"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
+	"E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+	"_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+	"Q6cucUQBdi32a2jCbfvfJoKq7J8kdOykYT5CSg-6_Tw",
+	"Zr5-Myx6RTMyvZ0Kf32wVfXF7xoGraZtmLOftoEMRzo",
+	"C1E62bSSQBXKCQLtB5BE06xdvsIwbwaUjBDajrbjny0",
+	"kaKKC3Q4FZOk2UaVeSCJJq_IrYLIg5t2RDWbnrqaSzo",
+	"C-71qeZ55qPhNP4ng3v_MsfLX11E6gm8sOVCutakwMw",
+	"2b8hSHSKhcidparY7gsPwtEF_TnUGkx5ZTY1TwrikAw",
+	"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+]
 
 fun BenchJwks16Json() -> String {
-	var sb = StringBuilder.New()
-	sb.Append("{\"keys\":[")
+	let sb = StringBuilder.New()
+	sb.Append(#"{"keys":["#)
 	var i: I64 = 0
 	for i < BENCH_ED_XS.Len() {
 		if i > 0 {
 			sb.Append(",")
 		}
-		sb.Append("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"ed-" + i.ToString() + "\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"x\":\"" + BENCH_ED_XS[i] + "\"}")
+		sb.Append(#"{"kty":"OKP","crv":"Ed25519","kid":"ed-"# + i.ToString() +
+			#"","use":"sig","alg":"EdDSA","x":""# + BENCH_ED_XS[i] + "\"}")
 		i += 1
 	}
 	sb.Append("]}")
@@ -125,10 +146,9 @@ fun BenchEdSeed() -> List[U8] {
 @Bench
 fun BenchVerifyEdDsa(b: ^testing.Bench) {
 	let seed = BenchEdSeed()
-	let kp = match crypto.Ed25519KeyPairFromSeed(seed) {
-		.Ok(k) => k
-		.Err(e) => panic ("jwt bench: Ed25519KeyPairFromSeed failed: " + e.ToString())
-	}
+	let pubArr = stdcrypto.Ed25519PublicKey(SliceToArray32(seed.AsSlice()))
+	let edPub = List[U8].WithCapacity(32)
+	edPub.AppendSlice(pubArr.AsSlice())
 	let claims = BenchClaimsTest()
 	let token = match SignEdDsa(claims, seed, "ed-1") {
 		.Ok(t) => t
@@ -139,24 +159,24 @@ fun BenchVerifyEdDsa(b: ^testing.Bench) {
 		audience: "dashboard"
 		nowUnixSec: 1900000000
 	}
-	let key = VerifyKey.Ed25519Pub(kp.publicKey)
+	let key = VerifyKey.Ed25519Pub(edPub)
 	let allowed: List[JwsAlg] = [.EdDSA]
-	b.Iter(() => {
+	b.Iter { =>
 		match VerifyWithKey(token, key, allowed, opts) {
 			.Ok(dec) => b.Keep(dec.claims.sub)
 			.Err(e) => panic ("jwt bench: VerifyWithKey EdDSA failed: " + e.ToString())
 		}
-	})
+	}
 }
 
 @Bench
 fun BenchParseJwks16Keys(b: ^testing.Bench) {
 	let jwksJson = BenchJwks16Json()
 	b.SetBytes(jwksJson.Len())
-	b.Iter(() => {
+	b.Iter { =>
 		match ParseJwkSet(jwksJson) {
 			.Ok(set) => b.Keep(set.Len())
 			.Err(e) => panic ("jwt bench: ParseJwkSet failed: " + e.ToString())
 		}
-	})
+	}
 }

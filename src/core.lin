@@ -99,10 +99,14 @@ fun AsciiLowerByte(b: U8) -> U8 {
 }
 
 fun AsciiEqualsIgnoreCase(a: String, b: String) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	var i: I64 = 0
 	for i < a.Len() {
-		if AsciiLowerByte(a.ByteAt(i)) != AsciiLowerByte(b.ByteAt(i)) { return false }
+		if AsciiLowerByte(a.ByteAt(i)) != AsciiLowerByte(b.ByteAt(i)) {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -117,9 +121,15 @@ pub fun ParseAlg(name: String) -> Alg ! JwtError {
 	if AsciiEqualsIgnoreCase(name, "none") {
 		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: insecure 'none' algorithm is rejected"))
 	}
-	if name == "HS256" { return .Ok(.HS256) }
-	if name == "HS384" { return .Ok(.HS384) }
-	if name == "HS512" { return .Ok(.HS512) }
+	if name == "HS256" {
+		return .Ok(.HS256)
+	}
+	if name == "HS384" {
+		return .Ok(.HS384)
+	}
+	if name == "HS512" {
+		return .Ok(.HS512)
+	}
 	.Err(JwtError.New(.InvalidAlgorithm, "jwt: unsupported algorithm '${name}'"))
 }
 
@@ -212,7 +222,7 @@ fun JsonErrorToJwtError(e: json.JsonError) -> JwtError {
 	}
 }
 
-fun RejectNonIntegerJsonNumbers(v: json.JsonValue) -> Unit ! JwtError {
+fun RejectNonIntegerJsonNumbers(v: json.Value) -> Unit ! JwtError {
 	match v {
 		.Float(_) => return .Err(JwtError.New(.InvalidFormat, "jwt: fractional and exponential JSON numbers are not supported"))
 		.Arr(items) => {
@@ -233,10 +243,10 @@ fun RejectNonIntegerJsonNumbers(v: json.JsonValue) -> Unit ! JwtError {
 	.Ok(.())
 }
 
-fun ParseJsonStrict(src: String) -> json.JsonValue ! JwtError {
+fun ParseJsonStrict(src: String) -> json.Value ! JwtError {
 	// std.json counts the root object/array as depth 1; MAX_JSON_DEPTH bounds
 	// nesting arrays inside a root object, so allow one extra envelope level.
-	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: MAX_JSON_DEPTH + 1 }
+	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: MAX_JSON_DEPTH + 1 }
 	let root = match json.ParseWith(src, opts) {
 		.Ok(v) => v
 		.Err(e) => return .Err(JsonErrorToJwtError(e))
@@ -245,8 +255,8 @@ fun ParseJsonStrict(src: String) -> json.JsonValue ! JwtError {
 	.Ok(root)
 }
 
-fun StringifyJsonObject(obj: Map[String, json.JsonValue]) -> String {
-	json.JsonValue.Obj(obj).StringifyWith(json.StringifyOptions{ sortKeys: true })
+fun StringifyJsonObject(obj: Map[String, json.Value]) -> String {
+	json.Value.Obj(obj).StringifyWith(json.StringifyConfig{ sortKeys: true })
 }
 
 // --- JOSE Header & JWT Claims ---
@@ -283,7 +293,7 @@ pub struct Claims {
 	pub nbf: I64 = 0
 	pub iat: I64 = 0
 	pub jti: String = ""
-	pub extra: Map[String, json.JsonValue] = [:]
+	pub extra: Map[String, json.Value] = [:]
 }
 
 def Claims {
@@ -305,7 +315,9 @@ def Claims {
 
 	pub fun HasAudience(self, target: String) -> Bool {
 		for a in self.aud {
-			if a == target { return true }
+			if a == target {
+				return true
+			}
 		}
 		false
 	}
@@ -319,29 +331,29 @@ def Claims {
 	/// Sets custom string claim `key` in `extra`.
 
 	pub fun SetStr(var self, key: String, val: String) {
-		self.extra.Set(key, json.JsonValue.Str(val))
+		self.extra.Set(key, json.Value.Str(val))
 	}
 
 	/// Sets custom integer claim `key` in `extra`.
 
 	pub fun SetInt(var self, key: String, val: I64) {
-		self.extra.Set(key, json.JsonValue.Int(val))
+		self.extra.Set(key, json.Value.Int(val))
 	}
 
 	/// Sets custom boolean claim `key` in `extra`.
 
 	pub fun SetBool(var self, key: String, val: Bool) {
-		self.extra.Set(key, json.JsonValue.Bool(val))
+		self.extra.Set(key, json.Value.Bool(val))
 	}
 
 	/// Sets arbitrary JSON custom claim `key` in `extra`.
 
-	pub fun SetJson(var self, key: String, val: json.JsonValue) {
+	pub fun SetJson(var self, key: String, val: json.Value) {
 		self.extra.Set(key, val)
 	}
 
-	fun CloneExtra(self) -> Map[String, json.JsonValue] {
-		var copied: Map[String, json.JsonValue] = [:]
+	fun CloneExtra(self) -> Map[String, json.Value] {
+		let copied: Map[String, json.Value] = [:]
 		let keys = self.extra.Keys()
 		for k in keys {
 			if let .Some(v) = self.extra.Get(k) {
@@ -371,25 +383,25 @@ def Claims {
 	/// Fluent helper returning a new `Claims` copy with custom string claim `key = val`.
 
 	pub fun WithStr(self, key: String, val: String) -> Claims {
-		self.WithJson(key, json.JsonValue.Str(val))
+		self.WithJson(key, json.Value.Str(val))
 	}
 
 	/// Fluent helper returning a new `Claims` copy with custom integer claim `key = val`.
 
 	pub fun WithInt(self, key: String, val: I64) -> Claims {
-		self.WithJson(key, json.JsonValue.Int(val))
+		self.WithJson(key, json.Value.Int(val))
 	}
 
 	/// Fluent helper returning a new `Claims` copy with custom boolean claim `key = val`.
 
 	pub fun WithBool(self, key: String, val: Bool) -> Claims {
-		self.WithJson(key, json.JsonValue.Bool(val))
+		self.WithJson(key, json.Value.Bool(val))
 	}
 
 	/// Fluent helper returning a new `Claims` copy with custom JSON claim `key = val`.
 
-	pub fun WithJson(self, key: String, val: json.JsonValue) -> Claims {
-		var next = self.CloneClaims()
+	pub fun WithJson(self, key: String, val: json.Value) -> Claims {
+		let next = self.CloneClaims()
 		next.extra.Set(key, val)
 		next
 	}
@@ -459,7 +471,7 @@ def Claims {
 
 	/// Reads raw JSON custom claim `key` from `extra`.
 
-	pub fun GetJson(self, key: String) -> ?json.JsonValue {
+	pub fun GetJson(self, key: String) -> ?json.Value {
 		self.extra.Get(key)
 	}
 }

@@ -22,8 +22,8 @@ fun TestCustomClaimsAndStrictJsonEdgeCases(t: ^testing.Test) {
 	mutClaims.SetStr("note", "line1\nline2\t\"quoted\"\\slash\x07")
 	mutClaims.SetInt("neg", -42)
 	mutClaims.SetBool("active", true)
-	let perms: List[json.JsonValue] = [json.JsonValue.Str("read"), json.JsonValue.Str("deploy")]
-	mutClaims.SetJson("perms", json.JsonValue.Arr(perms))
+	let perms: List[json.Value] = [json.Value.Str("read"), json.Value.Str("deploy")]
+	mutClaims.SetJson("perms", json.Value.Arr(perms))
 
 	let tok = Sign(.HS256, mutClaims, secret)
 	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
@@ -44,8 +44,8 @@ fun TestCustomClaimsAndStrictJsonEdgeCases(t: ^testing.Test) {
 	}
 
 	// Unicode \uXXXX and UTF-16 surrogate pair (\uD83D\uDE80 -> 🚀) in incoming payload
-	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
-	let uniPayload = Base64UrlEncode("{\"sub\":\"u1\",\"name\":\"Lin \\uD83D\\uDE80\",\"url\":\"https:\\/\\/lin.dev\"}")
+	let hB64 = Base64UrlEncode(#"{"typ":"JWT","alg":"HS256"}"#)
+	let uniPayload = Base64UrlEncode(#"{"sub":"u1","name":"Lin \uD83D\uDE80","url":"https:\/\/lin.dev"}"#)
 	let uniSig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${uniPayload}")))
 	match Verify("${hB64}.${uniPayload}.${uniSig}", secret, VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }) {
 		.Ok(d) => {
@@ -56,7 +56,16 @@ fun TestCustomClaimsAndStrictJsonEdgeCases(t: ^testing.Test) {
 	}
 
 	// Strict JSON rejection of malformed payloads, duplicate keys, overflow, and wrong claim types
-	let invalidPayloads: List[String] = ["{bad", "{\"sub\":\"a\"} trailing", "[\"not-an-object\"]", "{\"sub\":\"user\",\"sub\":\"admin\"}", "{\"exp\":\"never\"}", "{\"exp\":99999999999999999999999999}", "{\"aud\":123}", "{\"aud\":[\"ok\",456]}"]
+	let invalidPayloads: List[String] = [
+		"{bad",
+		#"{"sub":"a"} trailing"#,
+		#"["not-an-object"]"#,
+		#"{"sub":"user","sub":"admin"}"#,
+		#"{"exp":"never"}"#,
+		#"{"exp":99999999999999999999999999}"#,
+		#"{"aud":123}"#,
+		#"{"aud":["ok",456]}"#,
+	]
 	for badP in invalidPayloads {
 		let pB64 = Base64UrlEncode(badP)
 		let sig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${pB64}")))
@@ -81,7 +90,10 @@ fun TestExtractBearerOAuth2(t: ^testing.Test) {
 		.Err(e) => t.Fail(e.ToString())
 	}
 
-	let invalidHeaders: List[String] = ["", "   ", "Basic dXNlcjpwYXNz", "Bearer", "Bearer    ", "BearerNoSpaceToken", "Bearer tok1 tok2", "Bearer tok\r\nX-Injected: 1", "Token abc.def.ghi"]
+	let invalidHeaders: List[String] = [
+		"", "   ", "Basic dXNlcjpwYXNz", "Bearer", "Bearer    ", "BearerNoSpaceToken",
+		"Bearer tok1 tok2", "Bearer tok\r\nX-Injected: 1", "Token abc.def.ghi",
+	]
 	for h in invalidHeaders {
 		if let .Ok(v) = ExtractBearer(h) {
 			t.Fail("expected ExtractBearer('${h}') to fail, got '${v}'")
@@ -90,7 +102,7 @@ fun TestExtractBearerOAuth2(t: ^testing.Test) {
 }
 
 fun SignRawPayloadTest(secret: String, payloadJson: String) -> String {
-	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
+	let hB64 = Base64UrlEncode(#"{"typ":"JWT","alg":"HS256"}"#)
 	let pB64 = Base64UrlEncode(payloadJson)
 	let sig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${pB64}")))
 	"${hB64}.${pB64}.${sig}"
@@ -98,7 +110,7 @@ fun SignRawPayloadTest(secret: String, payloadJson: String) -> String {
 
 fun NestedPayloadTest(levels: I64) -> String {
 	let sb = StringBuilder.New()
-	sb.Append("{\"sub\":\"deep\",\"exp\":2000000000,\"n\":")
+	sb.Append(#"{"sub":"deep","exp":2000000000,"n":"#)
 	var i: I64 = 0
 	for i < levels {
 		sb.Append("[")
@@ -131,7 +143,18 @@ fun TestStrictJsonNestingDepthAndNumericForms(t: ^testing.Test) {
 	}
 
 	// Fractional and exponential JSON numbers are rejected for all claims.
-	let badNumbers: List[String] = ["{\"sub\":\"a\",\"exp\":1.5}", "{\"sub\":\"a\",\"exp\":1.0}", "{\"sub\":\"a\",\"nbf\":1e3}", "{\"sub\":\"a\",\"iat\":2E2}", "{\"sub\":\"a\",\"v\":0.5}", "{\"sub\":\"a\",\"v\":1e-3}", "{\"sub\":\"a\",\"exp\":01}", "{\"sub\":\"a\",\"exp\":-01}", "{\"sub\":\"a\",\"exp\":1.}", "{\"sub\":\"a\",\"exp\":1e}"]
+	let badNumbers: List[String] = [
+		#"{"sub":"a","exp":1.5}"#,
+		#"{"sub":"a","exp":1.0}"#,
+		#"{"sub":"a","nbf":1e3}"#,
+		#"{"sub":"a","iat":2E2}"#,
+		#"{"sub":"a","v":0.5}"#,
+		#"{"sub":"a","v":1e-3}"#,
+		#"{"sub":"a","exp":01}"#,
+		#"{"sub":"a","exp":-01}"#,
+		#"{"sub":"a","exp":1.}"#,
+		#"{"sub":"a","exp":1e}"#,
+	]
 	for payload in badNumbers {
 		let tok = SignRawPayloadTest(secret, payload)
 		if let .Ok(_) = Verify(tok, secret, opts) {
@@ -140,7 +163,7 @@ fun TestStrictJsonNestingDepthAndNumericForms(t: ^testing.Test) {
 	}
 
 	// Exact I64 bounds are preserved; one past the max overflows.
-	let minPayload = "{\"sub\":\"edge\",\"exp\":2000000000,\"min\":-9223372036854775808,\"max\":9223372036854775807}"
+	let minPayload = #"{"sub":"edge","exp":2000000000,"min":-9223372036854775808,"max":9223372036854775807}"#
 	match Verify(SignRawPayloadTest(secret, minPayload), secret, opts) {
 		.Ok(d) => {
 			t.Equal(d.claims.GetIntOr("min", 0), -9223372036854775807 - 1)
@@ -148,7 +171,7 @@ fun TestStrictJsonNestingDepthAndNumericForms(t: ^testing.Test) {
 		}
 		.Err(e) => t.Fail("I64 boundary payload should parse: ${e}")
 	}
-	let overflowPayload = "{\"sub\":\"edge\",\"exp\":2000000000,\"v\":9223372036854775808}"
+	let overflowPayload = #"{"sub":"edge","exp":2000000000,"v":9223372036854775808}"#
 	if let .Ok(_) = Verify(SignRawPayloadTest(secret, overflowPayload), secret, opts) {
 		t.Fail("I64 overflow payload must be rejected")
 	}
@@ -170,8 +193,8 @@ fun TestClaimsBuilderAndRegisteredClaimSerialization(t: ^testing.Test) {
 	builder.SetStr("role", "admin")
 	builder.SetInt("org_id", 7)
 	builder.SetBool("mfa", true)
-	let perms: List[json.JsonValue] = [json.JsonValue.Str("read"), json.JsonValue.Str("write")]
-	builder.SetJson("perms", json.JsonValue.Arr(perms))
+	let perms: List[json.Value] = [json.Value.Str("read"), json.Value.Str("write")]
+	builder.SetJson("perms", json.Value.Arr(perms))
 
 	let built = builder.Build()
 	builder.SetStr("mutated_after_build", "yes")
@@ -240,12 +263,12 @@ fun TestClaimsBuilderAndRegisteredClaimSerialization(t: ^testing.Test) {
 @Test
 fun TestUnescapedUtf8AndEscapedStringParsing(t: ^testing.Test) {
 	let secret = "string-parser-secret"
-	let payload = "{\"sub\":\"u8\",\"exp\":2000000000,\"name\":\"林社区 🚀\",\"esc\":\"a\\\"b\\\\c\\n\"}"
+	let payload = #"{"sub":"u8","exp":2000000000,"name":"林社区 🚀","esc":"a\"b\\c\n"}"#
 	match Verify(SignRawPayloadTest(secret, payload), secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000 }) {
 		.Ok(d) => {
 			t.Equal(d.claims.sub, "u8")
 			t.Equal(d.claims.GetStrOr("name", ""), "林社区 🚀")
-			t.Equal(d.claims.GetStrOr("esc", ""), "a\"b\\c\n")
+			t.Equal(d.claims.GetStrOr("esc", ""), #"a"b\c\#n"#)
 		}
 		.Err(e) => t.Fail("mixed escaped/unescaped payload failed: ${e}")
 	}
@@ -262,14 +285,21 @@ fun TestFuzzyTamperRejection(t: ^testing.Test) {
 		aud: ["svc-a", "svc-b"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("role", "admin")
+	}.WithStr(
+		"role",
+		"admin",
+	)
 
 	for alg in algs {
 		let token = Sign(alg, claims, secret)
 		if let .Err(e) = Verify(token, secret, opts) {
 			t.Fail("baseline token failed before tampering: ${e}")
 		}
-		let stride = if token.Len() / 32 > 1 { token.Len() / 32 } else { 1 }
+		let stride = if token.Len() / 32 > 1 {
+			token.Len() / 32
+		} else {
+			1
+		}
 		var i: I64 = 0
 		var mutations: I64 = 0
 		for i < token.Len() {
@@ -307,7 +337,13 @@ fun TestSigningInputPrefixMatchesOneShotHmac(t: ^testing.Test) {
 		aud: ["svc-a"]
 		exp: 2000000000
 		iat: 1900000000
-	}.WithStr("role", "admin").WithInt("n", 42)
+	}.WithStr(
+		"role",
+		"admin",
+	).WithInt(
+		"n",
+		42,
+	)
 	for alg in algs {
 		var keyLenIdx: I64 = 0
 		for keyLenIdx < keyLens.Len() {
@@ -370,7 +406,10 @@ fun TestMinHmacKeyLengthOptions(t: ^testing.Test) {
 	}
 	match SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(6)) {
 		.Ok(_) => t.Fail("unreachable")
-		.Err(e) => t.Assert(e.kind == .InvalidKey && e.message.Contains("HMAC key too short"), "short-key signing error should be explicit, got: ${e}")
+		.Err(e) => t.Assert(
+			e.kind == .InvalidKey && e.message.Contains("HMAC key too short"),
+			"short-key signing error should be explicit, got: ${e}",
+		)
 	}
 	match SignWithOptions(.HS256, claims, shortKey, SignOptions.WithMinKeyBytes(5)) {
 		.Ok(tok) => match Verify(tok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 5 }) {
@@ -402,7 +441,10 @@ fun TestMinHmacKeyLengthOptions(t: ^testing.Test) {
 	}
 	match Verify(shortTok, shortKey, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
 		.Ok(_) => t.Fail("unreachable")
-		.Err(e) => t.Assert(e.kind == .InvalidKey && e.message.Contains("HMAC key too short"), "short-key verification error should be explicit, got: ${e}")
+		.Err(e) => t.Assert(
+			e.kind == .InvalidKey && e.message.Contains("HMAC key too short"),
+			"short-key verification error should be explicit, got: ${e}",
+		)
 	}
 	if let .Ok(_) = VerifyBytes(shortTok, shortBytes, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1900000000; minKeyBytes: 6 }) {
 		t.Fail("VerifyBytes must reject key shorter than minKeyBytes")
@@ -456,17 +498,28 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 	let opts = VerifyOptions{ allowedAlgs: [.HS256]; validateTime: false }
 
 	// Duplicate keys at top level and nested inside extra claims must be rejected with a structured error.
-	let duplicateKeyPayloads: List[String] = ["{\"sub\":\"a\",\"sub\":\"b\"}", "{\"sub\":\"a\",\"nested\":{\"k\":1,\"k\":2}}", "{\"sub\":\"a\",\"arr\":[{\"z\":1,\"z\":2}]}"]
+	let duplicateKeyPayloads: List[String] = [
+		#"{"sub":"a","sub":"b"}"#,
+		#"{"sub":"a","nested":{"k":1,"k":2}}"#,
+		#"{"sub":"a","arr":[{"z":1,"z":2}]}"#,
+	]
 	for payload in duplicateKeyPayloads {
 		let tok = SignRawPayloadTest(secret, payload)
 		match Verify(tok, secret, opts) {
 			.Ok(_) => t.Fail("duplicate-key JSON payload must be rejected: ${payload}")
-			.Err(e) => t.Assert(e.kind == .InvalidFormat && e.message.Contains("duplicate key"), "duplicate-key error must be structured, got: ${e}")
+			.Err(e) => t.Assert(
+				e.kind == .InvalidFormat && e.message.Contains("duplicate key"),
+				"duplicate-key error must be structured, got: ${e}",
+			)
 		}
 	}
 
 	// Trailing commas in objects and arrays must be rejected strictly.
-	let trailingCommaPayloads: List[String] = ["{\"sub\":\"a\",}", "{\"sub\":\"a\",\"arr\":[1,2,]}", "{\"sub\":\"a\",\"obj\":{\"k\":1,}}"]
+	let trailingCommaPayloads: List[String] = [
+		#"{"sub":"a",}"#,
+		#"{"sub":"a","arr":[1,2,]}"#,
+		#"{"sub":"a","obj":{"k":1,}}"#,
+	]
 	for payload in trailingCommaPayloads {
 		let tok = SignRawPayloadTest(secret, payload)
 		if let .Ok(_) = Verify(tok, secret, opts) {
@@ -475,38 +528,68 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 	}
 
 	// Raw control characters (0x00..0x1F) inside JSON strings must be rejected strictly.
-	let rawCtrlPayloads: List[String] = ["{\"sub\":\"ctl\x01char\"}", "{\"sub\":\"tab\tchar\"}", "{\"sub\":\"lf\nchar\"}", "{\"sub\":\"cr\rchar\"}", "{\"sub\":\"nul\0char\"}"]
+	let rawCtrlPayloads: List[String] = [
+		"{\"sub\":\"ctl\x01char\"}",
+		"{\"sub\":\"tab\tchar\"}",
+		#"{"sub":"lf\#nchar"}"#,
+		"{\"sub\":\"cr\rchar\"}",
+		"{\"sub\":\"nul\0char\"}",
+	]
 	for payload in rawCtrlPayloads {
 		let tok = SignRawPayloadTest(secret, payload)
 		match Verify(tok, secret, opts) {
 			.Ok(_) => t.Fail("raw control character in JSON payload must be rejected")
-			.Err(e) => t.Assert(e.kind == .InvalidFormat && (e.message.Contains("invalid JSON string") || e.message.Contains("invalid JSON")), "raw control char must be rejected structurally, got: ${e}")
+			.Err(e) => t.Assert(
+				e.kind == .InvalidFormat &&
+					(e.message.Contains("invalid JSON string") || e.message.Contains("invalid JSON")),
+				"raw control char must be rejected structurally, got: ${e}",
+			)
 		}
 	}
 
 	// Equivalent escaped control sequences are valid JSON and must decode normally.
-	let escapedCtrl = "{\"sub\":\"ok\",\"ctrl\":\"esc \\u0001 \\n\"}"
+	let escapedCtrl = #"{"sub":"ok","ctrl":"esc \u0001 \n"}"#
 	match Verify(SignRawPayloadTest(secret, escapedCtrl), secret, opts) {
 		.Ok(d) => t.Equal(d.claims.GetStrOr("ctrl", ""), "esc \x01 \n")
 		.Err(e) => t.Fail("escaped control sequences should be accepted: ${e}")
 	}
 
 	// Malformed JSON must map to deterministic structured errors (never panic).
-	let malformedPayloads: List[String] = ["", "   ", "{", "{\"sub\":\"a\"} trailing", "{\"sub\":\"a\",\"exp\":01}", "{\"sub\":\"a\",\"x\":\"\\q\"}", "{\"sub\":\"a\",\"x\":1.5}", "{\"sub\":\"a\",\"x\":[1,2}"]
-	let expectedFragments: List[String] = ["invalid compact JWT format", "empty JSON input", "unexpected end of JSON input", "trailing characters", "invalid JSON number", "invalid escape", "fractional and exponential", "unexpected token"]
+	let malformedPayloads: List[String] = [
+		"",
+		"   ",
+		"{",
+		#"{"sub":"a"} trailing"#,
+		#"{"sub":"a","exp":01}"#,
+		#"{"sub":"a","x":"\q"}"#,
+		#"{"sub":"a","x":1.5}"#,
+		#"{"sub":"a","x":[1,2}"#,
+	]
+	let expectedFragments: List[String] = [
+		"invalid compact JWT format", "empty JSON input", "unexpected end of JSON input",
+		"trailing characters", "invalid JSON number", "invalid escape",
+		"fractional and exponential", "unexpected token",
+	]
 	var idx: I64 = 0
 	for payload in malformedPayloads {
 		let tok = SignRawPayloadTest(secret, payload)
 		match Verify(tok, secret, opts) {
 			.Ok(_) => t.Fail("malformed JSON payload must be rejected: ${payload}")
-			.Err(e) => t.Assert(e.kind == .InvalidFormat && e.message.Contains(expectedFragments[idx]), "malformed JSON error must be structured for '${payload}', want '${expectedFragments[idx]}', got: ${e}")
+			.Err(e) => t.Assert(
+				e.kind == .InvalidFormat && e.message.Contains(expectedFragments[idx]),
+				"malformed JSON error must be structured for '${payload}', want '${expectedFragments[idx]}', got: ${e}",
+			)
 		}
 		idx += 1
 	}
 
 	// Header JSON gets the same strict duplicate-key / trailing-comma / raw-control-char rejection.
-	let badHeaders: List[String] = ["{\"alg\":\"HS256\",\"alg\":\"HS384\"}", "{\"alg\":\"HS256\",}", "{\"alg\":\"HS256\",\"typ\":\"J\x01T\"}"]
-	let payloadB64 = Base64UrlEncode("{\"sub\":\"a\"}")
+	let badHeaders: List[String] = [
+		#"{"alg":"HS256","alg":"HS384"}"#,
+		#"{"alg":"HS256",}"#,
+		"{\"alg\":\"HS256\",\"typ\":\"J\x01T\"}",
+	]
+	let payloadB64 = Base64UrlEncode(#"{"sub":"a"}"#)
 	let sigB64 = Base64UrlEncodeBytes([0 as U8])
 	for headerJson in badHeaders {
 		let tok = "${Base64UrlEncode(headerJson)}.${payloadB64}.${sigB64}"
@@ -516,7 +599,10 @@ fun TestAdversarialJsonDuplicateKeysTrailingCommaControlCharsRejected(t: ^testin
 	}
 	match DecodeUnverified("${Base64UrlEncode(badHeaders[0])}.${payloadB64}.${sigB64}") {
 		.Ok(_) => t.Fail("duplicate header key must be rejected")
-		.Err(e) => t.Assert(e.kind == .InvalidFormat && e.message.Contains("duplicate key"), "duplicate header key error must be structured, got: ${e}")
+		.Err(e) => t.Assert(
+			e.kind == .InvalidFormat && e.message.Contains("duplicate key"),
+			"duplicate header key error must be structured, got: ${e}",
+		)
 	}
 
 	// Wrong-shaped JSON roots remain rejected.
@@ -541,10 +627,14 @@ fun TestDeterministicSortedJsonSerialization(t: ^testing.Test) {
 			return
 		}
 	}
-	t.Equal(decoded.rawHeader, "{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
-	t.Equal(decoded.rawPayload, "{\"a\":\"1\",\"b\":\"2\",\"exp\":2000000000,\"sub\":\"u\"}")
+	t.Equal(decoded.rawHeader, #"{"alg":"HS256","typ":"JWT"}"#)
+	t.Equal(decoded.rawPayload, #"{"a":"1","b":"2","exp":2000000000,"sub":"u"}"#)
 
-	let withKid = SignWithHeader(Header.WithKid(.HS384, "key-1"), Claims{ exp: 2000000000 }.WithBool("z", true), StringToBytes(secret))
+	let withKid = SignWithHeader(
+		Header.WithKid(.HS384, "key-1"),
+		Claims{ exp: 2000000000 }.WithBool("z", true),
+		StringToBytes(secret),
+	)
 	let decKid = match DecodeUnverified(withKid) {
 		.Ok(d) => d
 		.Err(e) => {
@@ -552,8 +642,8 @@ fun TestDeterministicSortedJsonSerialization(t: ^testing.Test) {
 			return
 		}
 	}
-	t.Equal(decKid.rawHeader, "{\"alg\":\"HS384\",\"kid\":\"key-1\",\"typ\":\"JWT\"}")
-	t.Equal(decKid.rawPayload, "{\"exp\":2000000000,\"z\":true}")
+	t.Equal(decKid.rawHeader, #"{"alg":"HS384","kid":"key-1","typ":"JWT"}"#)
+	t.Equal(decKid.rawPayload, #"{"exp":2000000000,"z":true}"#)
 }
 
 @Test
@@ -570,6 +660,9 @@ fun TestVerifyAuthenticatesSignatureBeforeParsingPayloadJson(t: ^testing.Test) {
 	let badSig = Base64UrlEncodeBytes([1 as U8, 2 as U8, 3 as U8])
 	match Verify("${signingInput}.${badSig}", secret, opts) {
 		.Ok(_) => t.Fail("token with bad signature must be rejected")
-		.Err(e) => t.Assert(e.kind == .InvalidSignature && e.message.Contains("signature verification failed"), "signature must be authenticated before payload JSON parsing, got: ${e}")
+		.Err(e) => t.Assert(
+			e.kind == .InvalidSignature && e.message.Contains("signature verification failed"),
+			"signature must be authenticated before payload JSON parsing, got: ${e}",
+		)
 	}
 }

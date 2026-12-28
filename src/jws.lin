@@ -1,7 +1,6 @@
 //! RFC 7515/7518 JWS asymmetric signing & verification (EdDSA, ES256, RS256/384/512, PS256/384/512)
 //! plus HMAC JWS verification with strict algorithm/key-type binding.
 
-import crypto
 import std.crypto as stdcrypto
 import std.json
 import tls
@@ -32,17 +31,39 @@ pub fun ParseJwsAlg(name: String) -> JwsAlg ! JwtError {
 	if AsciiEqualsIgnoreCase(name, "none") {
 		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: insecure 'none' algorithm is rejected"))
 	}
-	if name == "HS256" { return .Ok(.HS256) }
-	if name == "HS384" { return .Ok(.HS384) }
-	if name == "HS512" { return .Ok(.HS512) }
-	if name == "EdDSA" { return .Ok(.EdDSA) }
-	if name == "ES256" { return .Ok(.ES256) }
-	if name == "RS256" { return .Ok(.RS256) }
-	if name == "RS384" { return .Ok(.RS384) }
-	if name == "RS512" { return .Ok(.RS512) }
-	if name == "PS256" { return .Ok(.PS256) }
-	if name == "PS384" { return .Ok(.PS384) }
-	if name == "PS512" { return .Ok(.PS512) }
+	if name == "HS256" {
+		return .Ok(.HS256)
+	}
+	if name == "HS384" {
+		return .Ok(.HS384)
+	}
+	if name == "HS512" {
+		return .Ok(.HS512)
+	}
+	if name == "EdDSA" {
+		return .Ok(.EdDSA)
+	}
+	if name == "ES256" {
+		return .Ok(.ES256)
+	}
+	if name == "RS256" {
+		return .Ok(.RS256)
+	}
+	if name == "RS384" {
+		return .Ok(.RS384)
+	}
+	if name == "RS512" {
+		return .Ok(.RS512)
+	}
+	if name == "PS256" {
+		return .Ok(.PS256)
+	}
+	if name == "PS384" {
+		return .Ok(.PS384)
+	}
+	if name == "PS512" {
+		return .Ok(.PS512)
+	}
 	.Err(JwtError.New(.InvalidAlgorithm, "jwt: unsupported algorithm '${name}'"))
 }
 
@@ -184,32 +205,42 @@ def JwsVerifyOptions {
 
 fun JwsAlgInList(alg: JwsAlg, list: List[JwsAlg]) -> Bool {
 	for item in list {
-		if item.Equals(alg) { return true }
+		if item.Equals(alg) {
+			return true
+		}
 	}
 	false
 }
 
 fun IsSafeJwsKid(kid: String) -> Bool {
-	if kid.Len() == 0 || kid.Len() > 256 { return false }
+	if kid.Len() == 0 || kid.Len() > 256 {
+		return false
+	}
 	var i: I64 = 0
 	for i < kid.Len() {
 		let b = kid.ByteAt(i)
-		if b < 0x20 as U8 || b == 0x7F as U8 { return false }
-		if b == b'/' || b == b'\\' { return false }
+		if b < 0x20 as U8 || b == 0x7F as U8 {
+			return false
+		}
+		if b == b'/' || b == b'\\' {
+			return false
+		}
 		i += 1
 	}
-	if kid.Contains("..") { return false }
+	if kid.Contains("..") {
+		return false
+	}
 	true
 }
 
 fun SerializeJwsHeader(header: JwsHeader) -> String {
-	var obj: Map[String, json.JsonValue] = [:]
+	let obj: Map[String, json.Value] = [:]
 	if header.typ.Len() > 0 {
-		obj.Set("typ", json.JsonValue.Str(header.typ))
+		obj.Set("typ", json.Value.Str(header.typ))
 	}
-	obj.Set("alg", json.JsonValue.Str(header.alg.ToString()))
+	obj.Set("alg", json.Value.Str(header.alg.ToString()))
 	if header.kid.Len() > 0 {
-		obj.Set("kid", json.JsonValue.Str(header.kid))
+		obj.Set("kid", json.Value.Str(header.kid))
 	}
 	StringifyJsonObject(obj)
 }
@@ -340,7 +371,7 @@ pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> String ! Jwt
 	let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
 	let signingInput = "${headerB64}.${payloadB64}"
-	var seedArr = SliceToArray32(seed32.AsSlice())
+	let seedArr = SliceToArray32(seed32.AsSlice())
 	let sigArr = stdcrypto.Ed25519Sign(seedArr, signingInput.Bytes())
 	stdcrypto.Zeroize(seedArr.AsSlice())
 	let sig = List[U8].WithCapacity(64)
@@ -378,7 +409,10 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 				return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
 			}
 			if secret.Len() < opts.minKeyBytes {
-				return .Err(JwtError.New(.InvalidKey, "jwt: HMAC key too short for ${alg.ToString()}: got ${secret.Len()} bytes, minimum ${opts.minKeyBytes} bytes"))
+				return .Err(JwtError.New(
+					.InvalidKey,
+					"jwt: HMAC key too short for ${alg.ToString()}: got ${secret.Len()} bytes, minimum ${opts.minKeyBytes} bytes",
+				))
 			}
 			let expected = HmacSliceBytes(ToLegacyHmacAlg(alg), secret.AsSlice(), split.signingInput.Bytes())
 			if !EqualBytes(split.sigBytes, expected) {
@@ -392,11 +426,15 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 			if split.sigBytes.Len() != 64 {
 				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
 			}
-			// Keep crypto.Ed25519VerifyStrict because std.crypto.Ed25519Verify does not reject small-order points.
-			let msg = StringToBytes(split.signingInput)
-			match crypto.Ed25519VerifyStrict(pubBytes, msg, split.sigBytes) {
-				.Ok(_) => {}
-				.Err(_) => return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+			let pubArr = SliceToArray32(pubBytes.AsSlice())
+			var sigArr = Array[U8, 64].Zero()
+			var si: I64 = 0
+			for si < 64 {
+				sigArr[si] = split.sigBytes[si]
+				si += 1
+			}
+			if !stdcrypto.Ed25519Verify(pubArr, split.signingInput.Bytes(), sigArr) {
+				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
 			}
 		}
 		.EcdsaP256Pub(pubKey) => {
@@ -439,7 +477,11 @@ fun ValidateJwsClaims(parsed: ParsedClaims, opts: JwsVerifyOptions) -> Unit ! Jw
 		return .Err(JwtError.New(.InvalidConfig, "jwt: leewaySec must be non-negative"))
 	}
 	if opts.validateTime {
-		let now = if opts.nowUnixSec < 0 { NowUnixSec() } else { opts.nowUnixSec }
+		let now = if opts.nowUnixSec < 0 {
+			NowUnixSec()
+		} else {
+			opts.nowUnixSec
+		}
 		if parsed.hasExp || claims.exp != 0 {
 			if claims.exp <= I64_MAX_VAL - opts.leewaySec && now >= claims.exp + opts.leewaySec {
 				return .Err(JwtError.New(.Expired, "jwt: token has expired (exp)"))
@@ -487,7 +529,12 @@ fun VerifyJwsParsed(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) -> 
 ///
 /// The key type must match the header algorithm (preventing algorithm-confusion attacks),
 /// `"alg": "none"` is always rejected, and `opts.maxTokenBytes` is enforced before parsing.
-pub fun VerifyWithKey(token: String, key: VerifyKey, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> JwsDecodedToken ! JwtError {
+pub fun VerifyWithKey(
+	token: String,
+	key: VerifyKey,
+	allowedAlgs: List[JwsAlg],
+	opts: JwsVerifyOptions,
+) -> JwsDecodedToken ! JwtError {
 	if allowedAlgs.Len() == 0 {
 		return .Err(JwtError.New(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
 	}
@@ -511,7 +558,12 @@ pub fun VerifyWithKey(token: String, key: VerifyKey, allowedAlgs: List[JwsAlg], 
 ///
 /// Rejects missing/unknown `kid`, JWK `alg` conflicts, key-type/algorithm mismatches,
 /// empty `allowedAlgs`, and oversized tokens.
-pub fun VerifyWithJwks(token: String, jwks: JwkSet, allowedAlgs: List[JwsAlg], opts: JwsVerifyOptions) -> JwsDecodedToken ! JwtError {
+pub fun VerifyWithJwks(
+	token: String,
+	jwks: JwkSet,
+	allowedAlgs: List[JwsAlg],
+	opts: JwsVerifyOptions,
+) -> JwsDecodedToken ! JwtError {
 	if allowedAlgs.Len() == 0 {
 		return .Err(JwtError.New(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
 	}

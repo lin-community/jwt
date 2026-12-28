@@ -96,9 +96,13 @@ def JwkSet {
 
 	/// Finds the first key whose `kid` exactly equals `kid`.
 	pub fun FindByKid(self, kid: String) -> ?Jwk {
-		if kid.Len() == 0 { return .None }
+		if kid.Len() == 0 {
+			return .None
+		}
 		for k in self.keys {
-			if k.kid == kid { return .Some(k) }
+			if k.kid == kid {
+				return .Some(k)
+			}
 		}
 		.None
 	}
@@ -110,19 +114,27 @@ def JwkSet {
 }
 
 fun IsSafeJwkKid(kid: String) -> Bool {
-	if kid.Len() == 0 || kid.Len() > 256 { return false }
+	if kid.Len() == 0 || kid.Len() > 256 {
+		return false
+	}
 	var i: I64 = 0
 	for i < kid.Len() {
 		let b = kid.ByteAt(i)
-		if b < 0x20 as U8 || b == 0x7F as U8 { return false }
-		if b == b'/' || b == b'\\' { return false }
+		if b < 0x20 as U8 || b == 0x7F as U8 {
+			return false
+		}
+		if b == b'/' || b == b'\\' {
+			return false
+		}
 		i += 1
 	}
-	if kid.Contains("..") { return false }
+	if kid.Contains("..") {
+		return false
+	}
 	true
 }
 
-fun JwkRequiredString(entries: Map[String, json.JsonValue], key: String) -> String ! JwtError {
+fun JwkRequiredString(entries: Map[String, json.Value], key: String) -> String ! JwtError {
 	match entries.Get(key) {
 		.None => .Err(JwtError.New(.InvalidFormat, "jwt: JWK missing required '${key}'"))
 		.Some(v) => match v {
@@ -137,7 +149,7 @@ fun JwkRequiredString(entries: Map[String, json.JsonValue], key: String) -> Stri
 	}
 }
 
-fun JwkOptionalString(entries: Map[String, json.JsonValue], key: String) -> String ! JwtError {
+fun JwkOptionalString(entries: Map[String, json.Value], key: String) -> String ! JwtError {
 	match entries.Get(key) {
 		.None => .Ok("")
 		.Some(v) => match v {
@@ -147,7 +159,7 @@ fun JwkOptionalString(entries: Map[String, json.JsonValue], key: String) -> Stri
 	}
 }
 
-fun ValidateJwkKeyOps(entries: Map[String, json.JsonValue]) -> Unit ! JwtError {
+fun ValidateJwkKeyOps(entries: Map[String, json.Value]) -> Unit ! JwtError {
 	match entries.Get("key_ops") {
 		.None => {}
 		.Some(v) => match v {
@@ -173,7 +185,7 @@ fun ValidateJwkKeyOps(entries: Map[String, json.JsonValue]) -> Unit ! JwtError {
 	.Ok(.())
 }
 
-fun ParseJwkRsa(entries: Map[String, json.JsonValue]) -> VerifyKey ! JwtError {
+fun ParseJwkRsa(entries: Map[String, json.Value]) -> VerifyKey ! JwtError {
 	let nStr = try JwkRequiredString(entries, "n")
 	let eStr = try JwkRequiredString(entries, "e")
 	let n = try Base64UrlDecodeBytes(nStr)
@@ -181,13 +193,13 @@ fun ParseJwkRsa(entries: Map[String, json.JsonValue]) -> VerifyKey ! JwtError {
 	if n.Len() < 256 || n.Len() > 1024 {
 		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK modulus length must be 256..1024 bytes"))
 	}
-	if n[0] == 0 as U8 || n[n.Len() - 1] & 1 as U8 == 0 as U8 {
+	if n[0] == 0 as U8 || (n[n.Len() - 1] & (1 as U8)) == 0 as U8 {
 		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK modulus must be an odd positive integer without leading zero bytes"))
 	}
 	if e.Len() == 0 || e.Len() > 8 || e[0] == 0 as U8 {
 		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK exponent must be 1..8 bytes without leading zero bytes"))
 	}
-	if e[e.Len() - 1] & 1 as U8 == 0 as U8 {
+	if (e[e.Len() - 1] & (1 as U8)) == 0 as U8 {
 		return .Err(JwtError.New(.InvalidKey, "jwt: RSA JWK exponent must be odd"))
 	}
 	if e.Len() == 1 && e[0] < 3 as U8 {
@@ -196,7 +208,7 @@ fun ParseJwkRsa(entries: Map[String, json.JsonValue]) -> VerifyKey ! JwtError {
 	.Ok(.RsaPub(tls.RsaPublicKey{ modulus: n; exponent: e }))
 }
 
-fun ParseJwkEc(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey ! JwtError {
+fun ParseJwkEc(entries: Map[String, json.Value], crv: String) -> VerifyKey ! JwtError {
 	if crv != "P-256" {
 		return .Err(JwtError.New(.InvalidKey, "jwt: unsupported EC JWK curve '${crv}' (expected P-256)"))
 	}
@@ -213,7 +225,7 @@ fun ParseJwkEc(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey !
 	.Ok(.EcdsaP256Pub(pubKey))
 }
 
-fun ParseJwkOkp(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey ! JwtError {
+fun ParseJwkOkp(entries: Map[String, json.Value], crv: String) -> VerifyKey ! JwtError {
 	if crv != "Ed25519" {
 		return .Err(JwtError.New(.InvalidKey, "jwt: unsupported OKP JWK curve '${crv}' (expected Ed25519)"))
 	}
@@ -225,7 +237,7 @@ fun ParseJwkOkp(entries: Map[String, json.JsonValue], crv: String) -> VerifyKey 
 	.Ok(.Ed25519Pub(x))
 }
 
-fun ParseJwkValue(value: json.JsonValue) -> Jwk ! JwtError {
+fun ParseJwkValue(value: json.Value) -> Jwk ! JwtError {
 	match value {
 		.Obj(entries) => {
 			let kty = try JwkRequiredString(entries, "kty")

@@ -3,57 +3,71 @@ import std.json
 // --- Header & Claims JSON Encoding / Decoding ---
 
 fun SerializeHeader(header: Header) -> String {
-	var obj: Map[String, json.JsonValue] = [:]
+	let obj: Map[String, json.Value] = [:]
 	if header.typ.Len() > 0 {
-		obj.Set("typ", json.JsonValue.Str(header.typ))
+		obj.Set("typ", json.Value.Str(header.typ))
 	}
-	obj.Set("alg", json.JsonValue.Str(header.alg.ToString()))
+	obj.Set("alg", json.Value.Str(header.alg.ToString()))
 	if header.kid.Len() > 0 {
-		obj.Set("kid", json.JsonValue.Str(header.kid))
+		obj.Set("kid", json.Value.Str(header.kid))
 	}
 	StringifyJsonObject(obj)
 }
 
 fun SerializeClaims(claims: Claims) -> String {
-	var obj: Map[String, json.JsonValue] = [:]
+	let obj: Map[String, json.Value] = [:]
 	if claims.iss.Len() > 0 {
-		obj.Set("iss", json.JsonValue.Str(claims.iss))
+		obj.Set("iss", json.Value.Str(claims.iss))
 	}
 	if claims.sub.Len() > 0 {
-		obj.Set("sub", json.JsonValue.Str(claims.sub))
+		obj.Set("sub", json.Value.Str(claims.sub))
 	}
 	if claims.aud.Len() == 1 {
-		obj.Set("aud", json.JsonValue.Str(claims.aud[0]))
+		obj.Set("aud", json.Value.Str(claims.aud[0]))
 	} else if claims.aud.Len() > 1 {
-		let audItems: List[json.JsonValue] = []
+		let audItems: List[json.Value] = []
 		for a in claims.aud {
-			audItems.Push(json.JsonValue.Str(a))
+			audItems.Push(json.Value.Str(a))
 		}
-		obj.Set("aud", json.JsonValue.Arr(audItems))
+		obj.Set("aud", json.Value.Arr(audItems))
 	}
 	if claims.exp != 0 {
-		obj.Set("exp", json.JsonValue.Int(claims.exp))
+		obj.Set("exp", json.Value.Int(claims.exp))
 	}
 	if claims.nbf != 0 {
-		obj.Set("nbf", json.JsonValue.Int(claims.nbf))
+		obj.Set("nbf", json.Value.Int(claims.nbf))
 	}
 	if claims.iat != 0 {
-		obj.Set("iat", json.JsonValue.Int(claims.iat))
+		obj.Set("iat", json.Value.Int(claims.iat))
 	}
 	if claims.jti.Len() > 0 {
-		obj.Set("jti", json.JsonValue.Str(claims.jti))
+		obj.Set("jti", json.Value.Str(claims.jti))
 	}
 
 	let extraKeys = claims.extra.Keys()
 	for k in extraKeys {
 		// Skip keys already emitted from the typed registered-claim fields.
-		if k == "iss" && claims.iss.Len() > 0 { continue }
-		if k == "sub" && claims.sub.Len() > 0 { continue }
-		if k == "aud" && claims.aud.Len() > 0 { continue }
-		if k == "exp" && claims.exp != 0 { continue }
-		if k == "nbf" && claims.nbf != 0 { continue }
-		if k == "iat" && claims.iat != 0 { continue }
-		if k == "jti" && claims.jti.Len() > 0 { continue }
+		if k == "iss" && claims.iss.Len() > 0 {
+			continue
+		}
+		if k == "sub" && claims.sub.Len() > 0 {
+			continue
+		}
+		if k == "aud" && claims.aud.Len() > 0 {
+			continue
+		}
+		if k == "exp" && claims.exp != 0 {
+			continue
+		}
+		if k == "nbf" && claims.nbf != 0 {
+			continue
+		}
+		if k == "iat" && claims.iat != 0 {
+			continue
+		}
+		if k == "jti" && claims.jti.Len() > 0 {
+			continue
+		}
 		if let .Some(v) = claims.extra.Get(k) {
 			obj.Set(k, v)
 		}
@@ -269,13 +283,21 @@ pub fun SignWithHeader(header: Header, claims: Claims, secretBytes: List[U8]) ->
 
 /// Signs `claims` with `header` and raw `secretBytes` under `opts`, enforcing
 /// `opts.minKeyBytes` before computing the HMAC tag.
-pub fun SignWithHeaderOptions(header: Header, claims: Claims, secretBytes: List[U8], opts: SignOptions) -> String ! JwtError {
+pub fun SignWithHeaderOptions(
+	header: Header,
+	claims: Claims,
+	secretBytes: List[U8],
+	opts: SignOptions,
+) -> String ! JwtError {
 	if opts.minKeyBytes < 0 {
 		return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
 	}
 	if secretBytes.Len() < opts.minKeyBytes {
 		let algName = header.alg.ToString()
-		return .Err(JwtError.New(.InvalidKey, "jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})"))
+		return .Err(JwtError.New(
+			.InvalidKey,
+			"jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})",
+		))
 	}
 	let headerB64 = Base64UrlEncode(SerializeHeader(header))
 	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
@@ -335,7 +357,9 @@ pub fun DecodeUnverified(token: String) -> DecodedToken ! JwtError {
 
 fun AlgInList(alg: Alg, list: List[Alg]) -> Bool {
 	for item in list {
-		if item.Equals(alg) { return true }
+		if item.Equals(alg) {
+			return true
+		}
 	}
 	false
 }
@@ -367,7 +391,10 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	}
 	if secretBytes.Len() < opts.minKeyBytes {
 		let algName = header.alg.ToString()
-		return .Err(JwtError.New(.InvalidKey, "jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})"))
+		return .Err(JwtError.New(
+			.InvalidKey,
+			"jwt: HMAC key too short for ${algName}: got ${secretBytes.Len()} bytes, minimum ${opts.minKeyBytes} bytes (RFC 7518 §3.2 recommends >= ${header.alg.MacSize()} bytes for ${algName})",
+		))
 	}
 
 	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
@@ -381,7 +408,11 @@ pub fun VerifyBytes(token: String, secretBytes: List[U8], opts: VerifyOptions) -
 	let claims = parsed.claims
 
 	if opts.validateTime {
-		let now = if opts.nowUnixSec < 0 { NowUnixSec() } else { opts.nowUnixSec }
+		let now = if opts.nowUnixSec < 0 {
+			NowUnixSec()
+		} else {
+			opts.nowUnixSec
+		}
 		if parsed.hasExp || claims.exp != 0 {
 			if claims.exp <= I64_MAX_VAL - opts.leewaySec && now >= claims.exp + opts.leewaySec {
 				return .Err(JwtError.New(.Expired, "jwt: token has expired (exp)"))

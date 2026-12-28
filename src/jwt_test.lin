@@ -5,10 +5,10 @@ import std.testing
 
 fun BytesToHexTest(bytes: List[U8]) -> String {
 	let hex = "0123456789abcdef"
-	var sb = StringBuilder.New()
+	let sb = StringBuilder.New()
 	for b in bytes {
 		let v = b as I64
-		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+		sb.AppendByte(hex.ByteAt((v >> 4) & 15))
 		sb.AppendByte(hex.ByteAt(v & 15))
 	}
 	sb.Build()
@@ -87,7 +87,7 @@ fun TestBase64UrlRfc4648AndMalleability(t: ^testing.Test) {
 @Test
 fun TestStringBytesEmptyBinaryRoundTripAndStructLiteralDefaults(t: ^testing.Test) {
 	let emptyBytes: List[U8] = []
-	t.Assert(EqualBytes(StringToBytes(""), emptyBytes), "StringToBytes(\"\") must be empty")
+	t.Assert(EqualBytes(StringToBytes(""), emptyBytes), #"StringToBytes("") must be empty"#)
 	t.Equal(BytesToString(emptyBytes), "")
 
 	let raw: List[U8] = [0 as U8, 0x80 as U8, 0xff as U8, 65 as U8]
@@ -142,7 +142,10 @@ fun TestRfc7519AndRfc7515OfficialHs256Vectors(t: ^testing.Test) {
 	// 2. Compact single-line RFC 7519 claims signed via SignBytes (`eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...`)
 	let compactClaims = Claims{ iss: "joe"; exp: 1300819380 }.WithBool("http://example.com/is_root", true)
 	let compactToken = SignBytes(.HS256, compactClaims, rfcKeyBytes)
-	t.Assert(compactToken.StartsWith("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."), "compact header must deterministically encode sorted keys to eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9")
+	t.Assert(
+		compactToken.StartsWith("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."),
+		"compact header must deterministically encode sorted keys to eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+	)
 	match VerifyBytes(compactToken, rfcKeyBytes, validOpts) {
 		.Ok(dec2) => {
 			t.Equal(dec2.claims.iss, "joe")
@@ -169,15 +172,33 @@ fun TestHs384Hs512RoundTripsAndHmacVectors(t: ^testing.Test) {
 	// Verify internal RFC 4231 Test Case 2 & Test Case 6 (131-byte key > 128-byte SHA-512 block)
 	let jefe = StringToBytes("Jefe")
 	let msg2 = StringToBytes("what do ya want for nothing?")
-	t.Equal(BytesToHexTest(HmacBytes(.HS256, jefe, msg2)), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
-	t.Equal(BytesToHexTest(HmacBytes(.HS384, jefe, msg2)), "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649")
-	t.Equal(BytesToHexTest(HmacBytes(.HS512, jefe, msg2)), "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")
+	t.Equal(
+		BytesToHexTest(HmacBytes(.HS256, jefe, msg2)),
+		"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+	)
+	t.Equal(
+		BytesToHexTest(HmacBytes(.HS384, jefe, msg2)),
+		"af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649",
+	)
+	t.Equal(
+		BytesToHexTest(HmacBytes(.HS512, jefe, msg2)),
+		"164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+	)
 
 	let k131 = RepeatByteTest(0xaa as U8, 131)
 	let msg6 = StringToBytes("Test Using Larger Than Block-Size Key - Hash Key First")
-	t.Equal(BytesToHexTest(HmacBytes(.HS256, k131, msg6)), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
-	t.Equal(BytesToHexTest(HmacBytes(.HS384, k131, msg6)), "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952")
-	t.Equal(BytesToHexTest(HmacBytes(.HS512, k131, msg6)), "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598")
+	t.Equal(
+		BytesToHexTest(HmacBytes(.HS256, k131, msg6)),
+		"60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+	)
+	t.Equal(
+		BytesToHexTest(HmacBytes(.HS384, k131, msg6)),
+		"4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952",
+	)
+	t.Equal(
+		BytesToHexTest(HmacBytes(.HS512, k131, msg6)),
+		"80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+	)
 
 	// HS384 round-trip with 80-byte key (between SHA-256 64B block and SHA-384 128B block) + kid inspection
 	let key80 = RepeatByteTest(0x5a as U8, 80)
@@ -189,7 +210,10 @@ fun TestHs384Hs512RoundTripsAndHmacVectors(t: ^testing.Test) {
 		nbf: 1900000000
 		iat: 1900000000
 		jti: "jti-384-01"
-	}.WithStr("scope", "write:transfers")
+	}.WithStr(
+		"scope",
+		"write:transfers",
+	)
 
 	let tok384 = SignWithHeader(Header.WithKid(.HS384, "key-2026-hs384"), claims384, key80)
 
@@ -244,11 +268,15 @@ fun TestHs384Hs512RoundTripsAndHmacVectors(t: ^testing.Test) {
 @Test
 fun TestAlgorithmConfusionAndNoneRejection(t: ^testing.Test) {
 	let secret = "shared-hmac-secret-key"
-	let payloadB64 = Base64UrlEncode("{\"sub\":\"admin\",\"exp\":2000000000}")
+	let payloadB64 = Base64UrlEncode(#"{"sub":"admin","exp":2000000000}"#)
 	let optsAll = VerifyOptions{ allowedAlgs: [.HS256, .HS384, .HS512]; nowUnixSec: 1900000000 }
 
 	// 1. Classic "alg": "none" / "NONE" / "None" unsigned tokens
-	let noneHeaders: List[String] = ["{\"alg\":\"none\",\"typ\":\"JWT\"}", "{\"alg\":\"NONE\",\"typ\":\"JWT\"}", "{\"alg\":\"None\",\"typ\":\"JWT\"}"]
+	let noneHeaders: List[String] = [
+		#"{"alg":"none","typ":"JWT"}"#,
+		#"{"alg":"NONE","typ":"JWT"}"#,
+		#"{"alg":"None","typ":"JWT"}"#,
+	]
 	for nh in noneHeaders {
 		let hB64 = Base64UrlEncode(nh)
 		let unsignedTok = "${hB64}.${payloadB64}."
@@ -272,7 +300,15 @@ fun TestAlgorithmConfusionAndNoneRejection(t: ^testing.Test) {
 	}
 
 	// 2. Unsupported algorithms (e.g. RS256 -> HS256 public-key confusion attempt) and missing/non-string alg
-	let badHeaders: List[String] = ["{\"alg\":\"RS256\",\"typ\":\"JWT\"}", "{\"alg\":\"ES256\",\"typ\":\"JWT\"}", "{\"alg\":\"hs256\",\"typ\":\"JWT\"}", "{\"typ\":\"JWT\"}", "{\"alg\":256,\"typ\":\"JWT\"}", "{\"alg\":\"HS256\",\"alg\":\"none\"}", "{\"alg\":\"HS256\",\"crit\":[\"exp\"]}"]
+	let badHeaders: List[String] = [
+		#"{"alg":"RS256","typ":"JWT"}"#,
+		#"{"alg":"ES256","typ":"JWT"}"#,
+		#"{"alg":"hs256","typ":"JWT"}"#,
+		#"{"typ":"JWT"}"#,
+		#"{"alg":256,"typ":"JWT"}"#,
+		#"{"alg":"HS256","alg":"none"}"#,
+		#"{"alg":"HS256","crit":["exp"]}"#,
+	]
 	for bh in badHeaders {
 		let hB64 = Base64UrlEncode(bh)
 		let signingInput = "${hB64}.${payloadB64}"
@@ -341,7 +377,7 @@ fun TestTamperedPayloadAndSignatureBitFlipRejection(t: ^testing.Test) {
 			for b in dec.signature {
 				flipped.Push(b)
 			}
-			flipped.Set(pos, flipped[pos] ^ 1 as U8)
+			flipped.Set(pos, flipped[pos] ^ (1 as U8))
 			let badTok = "${hPart}.${pPart}.${Base64UrlEncodeBytes(flipped)}"
 			if let .Ok(_) = Verify(badTok, secret, opts) {
 				t.Fail("1-bit flip at signature byte ${pos} for ${alg.ToString()} must fail")
@@ -360,14 +396,14 @@ fun TestTamperedPayloadAndSignatureBitFlipRejection(t: ^testing.Test) {
 		}
 
 		// Tampered payload keeping original signature
-		let evilPayload = Base64UrlEncode("{\"iss\":\"lin-api\",\"sub\":\"user-100\",\"exp\":2000000000,\"role\":\"admin\"}")
+		let evilPayload = Base64UrlEncode(#"{"iss":"lin-api","sub":"user-100","exp":2000000000,"role":"admin"}"#)
 		if let .Ok(_) = Verify("${hPart}.${evilPayload}.${sPart}", secret, opts) {
 			t.Fail("tampered payload must fail signature check")
 		}
 
 		// 1-bit flip inside raw payload JSON byte keeping original signature
 		let pBytes = StringToBytes(dec.rawPayload)
-		pBytes.Set(pBytes.Len() - 3, pBytes[pBytes.Len() - 3] ^ 1 as U8)
+		pBytes.Set(pBytes.Len() - 3, pBytes[pBytes.Len() - 3] ^ (1 as U8))
 		if let .Ok(_) = Verify("${hPart}.${Base64UrlEncodeBytes(pBytes)}.${sPart}", secret, opts) {
 			t.Fail("1-bit payload flip must fail signature check")
 		}
@@ -447,8 +483,8 @@ fun TestTimeValidationExpNbfLeewayAndWallClock(t: ^testing.Test) {
 	}
 
 	// Explicit "exp": 0 in raw JSON payload MUST still be enforced as expired (not treated as unset!)
-	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
-	let pZeroExp = Base64UrlEncode("{\"sub\":\"zero\",\"exp\":0}")
+	let hB64 = Base64UrlEncode(#"{"typ":"JWT","alg":"HS256"}"#)
+	let pZeroExp = Base64UrlEncode(#"{"sub":"zero","exp":0}"#)
 	let sigZero = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${pZeroExp}")))
 	if let .Ok(_) = Verify("${hB64}.${pZeroExp}.${sigZero}", secret, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: 1700000000 }) {
 		t.Fail("explicit exp=0 in JSON payload must be treated as expired")
@@ -471,10 +507,10 @@ fun TestTimeValidationExpNbfLeewayAndWallClock(t: ^testing.Test) {
 @Test
 fun TestAudienceStringVsArrayAndIdentityClaims(t: ^testing.Test) {
 	let secret = "aud-secret"
-	let hB64 = Base64UrlEncode("{\"typ\":\"JWT\",\"alg\":\"HS256\"}")
+	let hB64 = Base64UrlEncode(#"{"typ":"JWT","alg":"HS256"}"#)
 
 	// 1. Incoming JSON with single string "aud": "api-v1"
-	let singleAudPayload = Base64UrlEncode("{\"iss\":\"idp\",\"sub\":\"u42\",\"aud\":\"api-v1\",\"exp\":2000000000}")
+	let singleAudPayload = Base64UrlEncode(#"{"iss":"idp","sub":"u42","aud":"api-v1","exp":2000000000}"#)
 	let singleSig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes("${hB64}.${singleAudPayload}")))
 	let singleTok = "${hB64}.${singleAudPayload}.${singleSig}"
 
@@ -550,12 +586,16 @@ fun TestStructuredJwtErrorKindsAndTraits(t: ^testing.Test) {
 	}
 
 	let secret = "structured-error-test-secret-32b"
-	let tok = Sign(.HS256, Claims{
-		iss: "idp"
-		sub: "u"
-		nbf: 1000
-		exp: 2000
-	}, secret)
+	let tok = Sign(
+		.HS256,
+		Claims{
+			iss: "idp"
+			sub: "u"
+			nbf: 1000
+			exp: 2000
+		},
+		secret,
+	)
 
 	match Verify(tok, secret, VerifyOptions{ allowedAlgs: [] }) {
 		.Ok(_) => t.Fail("expected InvalidConfig for empty allowedAlgs")
