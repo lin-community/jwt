@@ -376,6 +376,91 @@ pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> String ! Jwt
 	.Ok(String.FromBytes(buf.AsSlice()))
 }
 
+fun DerEcdsaP256ToRaw64(der: List[U8]) -> Array[U8, 64] ! JwtError {
+	let n = der.Len()
+	if n < 8 || der[0] != 0x30u8 {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA signature envelope"))
+	}
+	let seqLen = der[1] as I64
+	if 2 + seqLen != n || der[2] != 0x02u8 {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA sequence length"))
+	}
+	var rLen = der[3] as I64
+	if rLen <= 0 || 4 + rLen >= n {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA r length"))
+	}
+	var rStart: I64 = 4
+	let rEnd = rStart + rLen
+	if rLen == 33 && der[rStart] == 0x00u8 {
+		rStart += 1
+		rLen = 32
+	}
+	if rLen > 32 {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: ECDSA r component exceeds 32 bytes"))
+	}
+	if rEnd + 2 > n || der[rEnd] != 0x02u8 {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA s tag"))
+	}
+	var sLen = der[rEnd + 1] as I64
+	var sStart = rEnd + 2
+	if sLen <= 0 || sStart + sLen != n {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA s length"))
+	}
+	if sLen == 33 && der[sStart] == 0x00u8 {
+		sStart += 1
+		sLen = 32
+	}
+	if sLen > 32 {
+		return .Err(JwtError.New(.InvalidSignature, "jwt: ECDSA s component exceeds 32 bytes"))
+	}
+	var out: Array[U8, 64] = Array.Zero()
+	let rDst = 32 - rLen
+	var ri: I64 = 0
+	for ri < rLen {
+		out[rDst + ri] = der[rStart + ri]
+		ri += 1
+	}
+	let sDst = 64 - sLen
+	var si: I64 = 0
+	for si < sLen {
+		out[sDst + si] = der[sStart + si]
+		si += 1
+	}
+	.Ok(out)
+}
+
+/// Signs `claims` with ECDSA P-256 SHA-256 (`alg = "ES256"`, RFC 7518 §3.4 raw IEEE P1363 `r || s`)
+/// using a 32-byte NIST P-256 private scalar (RFC 6979 deterministic nonces) and optional `kid`.
+pub fun SignEs256(claims: Claims, privKey32: List[U8], kid: String) -> String ! JwtError {
+	if privKey32.Len() != 32 {
+		return .Err(JwtError.New(.InvalidKey, "jwt: ES256 private key must be 32 bytes"))
+	}
+	if kid.Len() > 0 && !IsSafeJwsKid(kid) {
+		return .Err(JwtError.New(.InvalidInput, "jwt: invalid 'kid'"))
+	}
+	let header = JwsHeader{ alg: .ES256; typ: "JWT"; kid: kid }
+	let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
+	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
+	let buf = List[U8].WithCapacity(headerB64.Len() + 1 + payloadB64.Len() + 1 + 86)
+	buf.AppendSlice(headerB64.Bytes())
+	buf.Push(b'.')
+	buf.AppendSlice(payloadB64.Bytes())
+	let keyArr = SliceToArray32(privKey32.AsSlice())
+	let derSig = match stdcrypto.EcdsaP256SignSha256(keyArr.AsSlice(), buf.AsSlice()) {
+		.Ok(sig) => sig
+		.Err(_) => {
+			stdcrypto.Zeroize(keyArr.AsSlice())
+			return .Err(JwtError.New(.InvalidKey, "jwt: ES256 private key scalar is out of range"))
+		}
+	}
+	stdcrypto.Zeroize(keyArr.AsSlice())
+	let rawSig = try DerEcdsaP256ToRaw64(derSig)
+	let sigB64 = encoding.Base64UrlEncode(rawSig.AsSlice())
+	buf.Push(b'.')
+	buf.AppendSlice(sigB64.Bytes())
+	.Ok(String.FromBytes(buf.AsSlice()))
+}
+
 fun ToLegacyHmacAlg(alg: JwsAlg) -> Alg {
 	match alg {
 		.HS256 => .HS256

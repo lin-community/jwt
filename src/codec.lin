@@ -548,6 +548,12 @@ fun VerifySlice(token: String, secret: Slice[U8], opts: VerifyOptions) -> Decode
 	if opts.minKeyBytes < 0 {
 		return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
 	}
+	if opts.maxTokenBytes <= 0 {
+		return .Err(JwtError.New(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
+	}
+	if token.Len() > opts.maxTokenBytes {
+		return .Err(JwtError.New(.LimitExceeded, "jwt: token exceeds maxTokenBytes limit (${opts.maxTokenBytes})"))
+	}
 	let parts = try SplitCompactToken(token)
 	if parts.sigB64.Len() == 0 {
 		return .Err(JwtError.New(.InvalidFormat, "jwt: missing signature segment"))

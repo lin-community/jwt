@@ -105,6 +105,8 @@ pub struct DecodedToken {
 ///   preserving backward compatibility). When `> 0`, keys shorter than this are rejected before
 ///   any HMAC computation. RFC 7518 §3.2 requires HMAC keys to be at least as large as the hash
 ///   output (32 bytes for HS256, 48 for HS384, 64 for HS512).
+/// - `maxTokenBytes`: maximum accepted compact JWT byte length before parsing or allocation
+///   (default `16_384` bytes = 16 KiB).
 pub struct VerifyOptions {
 	pub allowedAlgs: List[Alg] = []
 	pub issuer: String = ""
@@ -114,6 +116,7 @@ pub struct VerifyOptions {
 	pub nowUnixSec: I64 = -1
 	pub validateTime: Bool = true
 	pub minKeyBytes: I64 = 0
+	pub maxTokenBytes: I64 = 16_384
 }
 
 def VerifyOptions {
