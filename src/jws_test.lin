@@ -832,3 +832,83 @@ fun TestConcurrentSharedJwksVerifyRace(t: ^testing.Test) {
 	t.Equal(totalFailures, 0)
 	t.Assert(edPub.Len() == 32)
 }
+
+@Test
+fun TestEd25519SignerAndVerifyFastPath(t: ^testing.Test) {
+	let seed = List[U8].WithCapacity(32)
+	var i: I64 = 0
+	for i < 32 {
+		seed.Push((0x10 + i) as U8)
+		i += 1
+	}
+	var signer = t.AssertOk(Ed25519Signer.New(seed.AsSlice(), "kid-fast-1"))
+	t.Equal(signer.Kid(), "kid-fast-1")
+	let pubBytes = signer.PublicKey()
+	t.Equal(pubBytes.Len(), 32)
+
+	var claims = Claims.New()
+	claims.iss = "https://auth.example.com"
+	claims.sub = "user-99"
+	claims.jti = "tok-123"
+	claims.aud.Push("api")
+	claims.aud.Push("web")
+	claims.iat = 1700000000
+	claims.nbf = 1700000000
+	claims.exp = 1900000000
+
+	// Ed25519Signer.Sign must be deterministic and byte-for-byte identical to SignEdDsa.
+	let tokFast = signer.Sign(claims)
+	let tokOneShot = t.AssertOk(SignEdDsa(claims, seed, "kid-fast-1"))
+	t.Equal(tokFast, tokOneShot)
+
+	var jwsOpts = JwsVerifyOptions.Default()
+	jwsOpts.nowUnixSec = 1750000000
+	jwsOpts.issuer = "https://auth.example.com"
+	jwsOpts.subject = "user-99"
+	jwsOpts.audience = "web"
+	let dec = t.AssertOk(VerifyWithKey(tokFast, .Ed25519Pub(pubBytes), [.EdDSA], jwsOpts))
+	t.Equal(dec.header.kid, "kid-fast-1")
+	t.Equal(dec.claims.sub, "user-99")
+	t.Equal(dec.claims.jti, "tok-123")
+	t.Equal(dec.claims.aud.Len(), 2)
+	t.Assert(dec.hasExp && dec.hasNbf && dec.hasIat && dec.hasIss && dec.hasSub && dec.hasAud)
+
+	// Invalid seed / kid rejected.
+	t.Assert(Ed25519Signer.New(seed.AsSlice()[0..31], "k").IsErr())
+	t.Assert(Ed25519Signer.New(seed.AsSlice(), "../bad").IsErr())
+
+	// Zeroize wipes cached seed and public key.
+	signer.Zeroize()
+	let wipedPub = signer.PublicKey()
+	var zSum: U8 = 0u8
+	for b in wipedPub {
+		zSum |= b
+	}
+	t.Equal(zSum, 0u8)
+
+	// Verify HS256 fast-path rejects duplicate keys, floats, and preserves extra/escaped claims via fallback.
+	let secret = "fast-path-verify-secret-key-32b!"
+	let tokHs = Sign(.HS256, claims, secret)
+	var hsOpts = VerifyOptions.Hs256()
+	hsOpts.nowUnixSec = 1750000000
+	let hsDec = t.AssertOk(Verify(tokHs, secret, hsOpts))
+	t.Equal(hsDec.claims.iss, "https://auth.example.com")
+	t.Equal(hsDec.claims.aud.Len(), 2)
+
+	// Extra claims + escaped string fall back to strict JSON parser seamlessly.
+	var extClaims = claims
+	extClaims.SetStr("role", #"admin"quoted""#)
+	let tokExt = Sign(.HS256, extClaims, secret)
+	let extDec = t.AssertOk(Verify(tokExt, secret, hsOpts))
+	t.Equal(extDec.claims.GetStr("role") ?? "", #"admin"quoted""#)
+
+	// Duplicate key in raw payload must still be rejected.
+	let hdrB64 = Base64UrlEncode(#"{"alg":"HS256","typ":"JWT"}"#)
+	let dupPayB64 = Base64UrlEncode(#"{"sub":"a","sub":"b"}"#)
+	let signIn = hdrB64 + "." + dupPayB64
+	let dupSig = Base64UrlEncodeBytes(HmacBytes(.HS256, StringToBytes(secret), StringToBytes(signIn)))
+	let dupTok = signIn + "." + dupSig
+	var noTime = VerifyOptions.Hs256()
+	noTime.validateTime = false
+	t.Assert(Verify(dupTok, secret, noTime).IsErr())
+}

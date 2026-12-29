@@ -208,6 +208,16 @@ fun SerializeClaims(claims: Claims) -> String {
 }
 
 fun ParseHeaderJson(rawJson: String) -> Header ! JwtError {
+	// Zero-allocation fast path for canonical compact HMAC JOSE headers.
+	if rawJson == #"{"alg":"HS256","typ":"JWT"}"# || rawJson == #"{"typ":"JWT","alg":"HS256"}"# {
+		return .Ok(Header{ alg: .HS256; typ: "JWT"; kid: "" })
+	}
+	if rawJson == #"{"alg":"HS384","typ":"JWT"}"# || rawJson == #"{"typ":"JWT","alg":"HS384"}"# {
+		return .Ok(Header{ alg: .HS384; typ: "JWT"; kid: "" })
+	}
+	if rawJson == #"{"alg":"HS512","typ":"JWT"}"# || rawJson == #"{"typ":"JWT","alg":"HS512"}"# {
+		return .Ok(Header{ alg: .HS512; typ: "JWT"; kid: "" })
+	}
 	let root = try ParseJsonStrict(rawJson)
 	match root {
 		.Obj(entries) => {
@@ -266,7 +276,268 @@ struct ParsedClaims {
 	hasAud: Bool
 }
 
+@NoGC
+fun SkipJsonWs(raw: Slice[U8], pos0: I64) -> I64 {
+	var pos = pos0
+	let n = raw.Len()
+	for pos < n {
+		let b = raw[pos]
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+			pos += 1
+		} else {
+			break
+		}
+	}
+	pos
+}
+
+/// Scans an unescaped ASCII JSON string starting at opening `"` (`pos`).
+/// Returns end index (at closing `"`) or `-1` if escapes/control/non-ASCII/EOF are encountered.
+@NoGC
+fun ScanSimpleAsciiJsonStr(raw: Slice[U8], pos: I64) -> I64 {
+	let n = raw.Len()
+	if pos >= n || raw[pos] != b'"' {
+		return -1
+	}
+	var i = pos + 1
+	for i < n {
+		let b = raw[i]
+		if b == b'"' {
+			return i
+		}
+		if b < 0x20u8 || b == b'\\' || b >= 0x80u8 {
+			return -1
+		}
+		i += 1
+	}
+	-1
+}
+
+/// Zero-DOM fast path for flat ASCII RFC 7519 payloads containing only registered claims
+/// (`iss`, `sub`, `jti`, `aud`, `exp`, `nbf`, `iat`). Returns `.None` to fall back to
+/// strict `ParseJsonStrict` on any escape, non-ASCII byte, unknown key, duplicate key,
+/// float/exponent, or syntax edge case so error semantics remain 100% identical.
+fun TryFastParseRegisteredClaimsJson(rawJson: String) -> ?ParsedClaims {
+	let raw = rawJson.Bytes()
+	let n = raw.Len()
+	var pos = SkipJsonWs(raw, 0)
+	if pos >= n || raw[pos] != b'{' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos >= n {
+		return .None
+	}
+	var claims = Claims.New()
+	var hasExp = false
+	var hasNbf = false
+	var hasIat = false
+	var hasIss = false
+	var hasSub = false
+	var hasAud = false
+	var seenMask: U32 = 0u32
+
+	if raw[pos] == b'}' {
+		pos = SkipJsonWs(raw, pos + 1)
+		if pos != n {
+			return .None
+		}
+		return .Some(ParsedClaims{
+			claims: claims
+			hasExp: false
+			hasNbf: false
+			hasIat: false
+			hasIss: false
+			hasSub: false
+			hasAud: false
+		})
+	}
+
+	for true {
+		let kEnd = ScanSimpleAsciiJsonStr(raw, pos)
+		if kEnd < 0 {
+			return .None
+		}
+		let kStart = pos + 1
+		let kLen = kEnd - kStart
+		if kLen != 3 {
+			return .None
+		}
+		let c0 = raw[kStart]
+		let c1 = raw[kStart + 1]
+		let c2 = raw[kStart + 2]
+		var kind: I64 = -1
+		if c0 == b'i' && c1 == b's' && c2 == b's' {
+			kind = 0
+		} else if c0 == b's' && c1 == b'u' && c2 == b'b' {
+			kind = 1
+		} else if c0 == b'j' && c1 == b't' && c2 == b'i' {
+			kind = 2
+		} else if c0 == b'a' && c1 == b'u' && c2 == b'd' {
+			kind = 3
+		} else if c0 == b'e' && c1 == b'x' && c2 == b'p' {
+			kind = 4
+		} else if c0 == b'n' && c1 == b'b' && c2 == b'f' {
+			kind = 5
+		} else if c0 == b'i' && c1 == b'a' && c2 == b't' {
+			kind = 6
+		} else {
+			return .None
+		}
+		let bit = 1u32 << (kind as U32)
+		if (seenMask & bit) != 0u32 {
+			// Duplicate key: let strict parser produce exact error.
+			return .None
+		}
+		seenMask |= bit
+
+		pos = SkipJsonWs(raw, kEnd + 1)
+		if pos >= n || raw[pos] != b':' {
+			return .None
+		}
+		pos = SkipJsonWs(raw, pos + 1)
+		if pos >= n {
+			return .None
+		}
+
+		if kind <= 2 {
+			let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+			if vEnd < 0 {
+				return .None
+			}
+			let s = rawJson.Slice(pos + 1, vEnd)
+			if kind == 0 {
+				claims.iss = s
+				hasIss = true
+			} else if kind == 1 {
+				claims.sub = s
+				hasSub = true
+			} else {
+				claims.jti = s
+			}
+			pos = vEnd + 1
+		} else if kind == 3 {
+			hasAud = true
+			if raw[pos] == b'"' {
+				let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+				if vEnd < 0 {
+					return .None
+				}
+				claims.aud.Push(rawJson.Slice(pos + 1, vEnd))
+				pos = vEnd + 1
+			} else if raw[pos] == b'[' {
+				pos = SkipJsonWs(raw, pos + 1)
+				if pos >= n {
+					return .None
+				}
+				if raw[pos] == b']' {
+					pos += 1
+				} else {
+					for true {
+						let itemEnd = ScanSimpleAsciiJsonStr(raw, pos)
+						if itemEnd < 0 {
+							return .None
+						}
+						claims.aud.Push(rawJson.Slice(pos + 1, itemEnd))
+						pos = SkipJsonWs(raw, itemEnd + 1)
+						if pos >= n {
+							return .None
+						}
+						if raw[pos] == b',' {
+							pos = SkipJsonWs(raw, pos + 1)
+						} else if raw[pos] == b']' {
+							pos += 1
+							break
+						} else {
+							return .None
+						}
+					}
+				}
+			} else {
+				return .None
+			}
+		} else {
+			// Integer NumericDate (exp, nbf, iat) — strict RFC 8259 integer grammar.
+			var neg = false
+			if raw[pos] == b'-' {
+				neg = true
+				pos += 1
+				if pos >= n {
+					return .None
+				}
+			}
+			let d0 = raw[pos]
+			if d0 < b'0' || d0 > b'9' {
+				return .None
+			}
+			var val: I64 = (d0 - b'0') as I64
+			pos += 1
+			if d0 == b'0' {
+				if pos < n && raw[pos] >= b'0' && raw[pos] <= b'9' {
+					return .None
+				}
+			} else {
+				for pos < n {
+					let db = raw[pos]
+					if db >= b'0' && db <= b'9' {
+						let d = (db - b'0') as I64
+						if val > (I64_MAX_VAL - d) / 10 {
+							return .None
+						}
+						val = val * 10 + d
+						pos += 1
+					} else {
+						break
+					}
+				}
+			}
+			if pos < n && (raw[pos] == b'.' || raw[pos] == b'e' || raw[pos] == b'E') {
+				return .None
+			}
+			let signedVal = if neg { -val } else { val }
+			if kind == 4 {
+				claims.exp = signedVal
+				hasExp = true
+			} else if kind == 5 {
+				claims.nbf = signedVal
+				hasNbf = true
+			} else {
+				claims.iat = signedVal
+				hasIat = true
+			}
+		}
+
+		pos = SkipJsonWs(raw, pos)
+		if pos >= n {
+			return .None
+		}
+		if raw[pos] == b',' {
+			pos = SkipJsonWs(raw, pos + 1)
+		} else if raw[pos] == b'}' {
+			pos = SkipJsonWs(raw, pos + 1)
+			if pos != n {
+				return .None
+			}
+			return .Some(ParsedClaims{
+				claims: claims
+				hasExp: hasExp
+				hasNbf: hasNbf
+				hasIat: hasIat
+				hasIss: hasIss
+				hasSub: hasSub
+				hasAud: hasAud
+			})
+		} else {
+			return .None
+		}
+	}
+	.None
+}
+
 fun ParseClaimsJson(rawJson: String) -> ParsedClaims ! JwtError {
+	if let .Some(fast) = TryFastParseRegisteredClaimsJson(rawJson) {
+		return .Ok(fast)
+	}
 	let root = try ParseJsonStrict(rawJson)
 	match root {
 		.Obj(entries) => {
@@ -364,14 +635,12 @@ fun ParseClaimsJson(rawJson: String) -> ParsedClaims ! JwtError {
 	}
 }
 
-struct TokenParts {
-	headerB64: String
-	payloadB64: String
-	sigB64: String
-	signingInputEnd: I64
+struct TokenSpans {
+	firstDot: I64
+	secondDot: I64
 }
 
-fun SplitCompactToken(token: String) -> TokenParts ! JwtError {
+fun SplitCompactTokenSpans(token: String) -> TokenSpans ! JwtError {
 	let raw = token.Bytes()
 	let n = raw.Len()
 	var firstDot: I64 = -1
@@ -417,11 +686,23 @@ fun SplitCompactToken(token: String) -> TokenParts ! JwtError {
 	if firstDot <= 0 || secondDot <= firstDot + 1 {
 		return .Err(JwtError.New(.InvalidFormat, "jwt: invalid compact JWT format (expected non-empty header and payload segments)"))
 	}
+	.Ok(TokenSpans{ firstDot: firstDot; secondDot: secondDot })
+}
+
+struct TokenParts {
+	headerB64: String
+	payloadB64: String
+	sigB64: String
+	signingInputEnd: I64
+}
+
+fun SplitCompactToken(token: String) -> TokenParts ! JwtError {
+	let spans = try SplitCompactTokenSpans(token)
 	.Ok(TokenParts{
-		headerB64: token.Slice(0, firstDot)
-		payloadB64: token.Slice(firstDot + 1, secondDot)
-		sigB64: token.Slice(secondDot + 1, n)
-		signingInputEnd: secondDot
+		headerB64: token.Slice(0, spans.firstDot)
+		payloadB64: token.Slice(spans.firstDot + 1, spans.secondDot)
+		sigB64: token.Slice(spans.secondDot + 1, token.Len())
+		signingInputEnd: spans.secondDot
 	})
 }
 
@@ -554,12 +835,14 @@ fun VerifySlice(token: String, secret: Slice[U8], opts: VerifyOptions) -> Decode
 	if token.Len() > opts.maxTokenBytes {
 		return .Err(JwtError.New(.LimitExceeded, "jwt: token exceeds maxTokenBytes limit (${opts.maxTokenBytes})"))
 	}
-	let parts = try SplitCompactToken(token)
-	if parts.sigB64.Len() == 0 {
+	let spans = try SplitCompactTokenSpans(token)
+	let rawTok = token.Bytes()
+	let n = rawTok.Len()
+	if spans.secondDot + 1 >= n {
 		return .Err(JwtError.New(.InvalidFormat, "jwt: missing signature segment"))
 	}
 
-	let rawHeader = try Base64UrlDecode(parts.headerB64)
+	let rawHeader = try Base64UrlDecodeSliceStringStrict(rawTok[0..spans.firstDot])
 	let header = try ParseHeaderJson(rawHeader)
 	if !AlgInList(header.alg, opts.allowedAlgs) {
 		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: algorithm '${header.alg.ToString()}' is not in allowedAlgs"))
@@ -572,12 +855,12 @@ fun VerifySlice(token: String, secret: Slice[U8], opts: VerifyOptions) -> Decode
 		))
 	}
 
-	let sigBytes = try Base64UrlDecodeBytes(parts.sigB64)
-	if !HmacVerifyConstantTime(header.alg, secret, token.Bytes()[0..parts.signingInputEnd], sigBytes.AsSlice()) {
+	let sigBytes = try Base64UrlDecodeSliceStrict(rawTok[spans.secondDot + 1..n])
+	if !HmacVerifyConstantTime(header.alg, secret, rawTok[0..spans.secondDot], sigBytes.AsSlice()) {
 		return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
 	}
 
-	let rawPayload = try Base64UrlDecode(parts.payloadB64)
+	let rawPayload = try Base64UrlDecodeSliceStringStrict(rawTok[spans.firstDot + 1..spans.secondDot])
 	let parsed = try ParseClaimsJson(rawPayload)
 	let claims = parsed.claims
 
