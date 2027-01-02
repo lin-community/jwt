@@ -2,7 +2,6 @@
 //! plus HMAC JWS verification with strict algorithm/key-type binding.
 
 import std.crypto as stdcrypto
-import std.encoding
 import tls
 
 fun SliceToArray32(src: Slice[U8]) -> Array[U8, 32] {

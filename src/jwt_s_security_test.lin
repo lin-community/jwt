@@ -1,0 +1,363 @@
+//! Permanent S-tier security, negative, boundary, and concurrent stress tests for `jwt`.
+//! Covers `alg:none` variants, algorithm/key confusion, exact time boundaries,
+//! single-bit tampering across HS256/HS512/EdDSA/ES256, `maxTokenBytes` cap, and multi-worker `--race`/`--ubsan`.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.crypto as stdcrypto
+import std.testing
+
+const S_SEC_SECRET: String = "s-tier-jwt-hmac-secret-key-0123456789abcdefghijklmnopqrstuvwxyz!"
+const S_SEC_EC_X_B64: String = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
+const S_SEC_EC_Y_B64: String = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+const S_SEC_EC_D_B64: String = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"
+
+fun STestEdSeed(tag: U8) -> List[U8] {
+	let seed = List[U8].WithCapacity(32)
+	var i: I64 = 0
+	for i < 32 {
+		seed.Push(((i * 13 + tag as I64) % 251) as U8)
+		i += 1
+	}
+	seed
+}
+
+fun STestBaseClaims(nowSec: I64) -> Claims {
+	Claims{
+		iss: "https://idp.lin.dev"
+		sub: "svc-s-tier"
+		aud: ["api-edge", "api-core"]
+		iat: nowSec - 10
+		nbf: nowSec - 5
+		exp: nowSec + 300
+		jti: "jti-s-001"
+	}.WithStr(
+		"role",
+		"verifier",
+	)
+}
+
+fun STestFlipTokenChar(tok: String, idx: I64) -> String {
+	let bs = tok.Bytes()
+	let out = List[U8].WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		var b = bs[i]
+		if i == idx {
+			b = if b == b'A' { b'B' } else { b'A' }
+		}
+		out.Push(b)
+		i += 1
+	}
+	String.FromBytes(out.AsSlice())
+}
+
+fun STestFindDot(tok: String, fromEnd: Bool) -> I64 {
+	let bs = tok.Bytes()
+	if fromEnd {
+		var i = bs.Len() - 1
+		for i >= 0 {
+			if bs[i] == b'.' {
+				return i
+			}
+			i -= 1
+		}
+		return 0
+	}
+	var i: I64 = 0
+	for i < bs.Len() {
+		if bs[i] == b'.' {
+			return i
+		}
+		i += 1
+	}
+	0
+}
+
+@Test
+fun TestSAlgNoneVariantsAndEmptySigRejected(t: ^testing.Test) {
+	let now: I64 = 1950000000
+	let payloadB64 = Base64UrlEncodeBytes(StringToBytes(#"{"iss":"https://idp.lin.dev","sub":"admin","exp":1950000300}"#))
+	let badHeaders = [
+		#"{"alg":"none","typ":"JWT"}"#,
+		#"{"alg":"None","typ":"JWT"}"#,
+		#"{"alg":"NONE","typ":"JWT"}"#,
+		#"{"alg":"nOnE","typ":"JWT"}"#,
+		#"{"alg":"","typ":"JWT"}"#,
+		#"{"typ":"JWT"}"#,
+	]
+	let vOpts = VerifyOptions{ allowedAlgs: [.HS256, .HS384, .HS512]; nowUnixSec: now }
+	let jOpts = JwsVerifyOptions{ nowUnixSec: now }
+	let secretBytes = StringToBytes(S_SEC_SECRET)
+
+	for hdr in badHeaders {
+		let hB64 = Base64UrlEncodeBytes(StringToBytes(hdr))
+		for sigPart in ["", "AAAA", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"] {
+			let tok = hB64 + "." + payloadB64 + "." + sigPart
+			match Verify(tok, S_SEC_SECRET, vOpts) {
+				.Ok(_) => t.Fail("Verify must reject alg=none/missing header: " + hdr)
+				.Err(e) => t.Assert(
+					e.kind == .InvalidAlgorithm || e.kind == .InvalidFormat,
+					"unexpected error kind for alg=none: " + e.ToString(),
+				)
+			}
+			match VerifyWithKey(tok, .Hmac(secretBytes), [.HS256], jOpts) {
+				.Ok(_) => t.Fail("VerifyWithKey must reject alg=none/missing header: " + hdr)
+				.Err(e) => t.Assert(
+					e.kind == .InvalidAlgorithm || e.kind == .InvalidFormat,
+					"unexpected JWS error kind for alg=none: " + e.ToString(),
+				)
+			}
+		}
+	}
+}
+
+@Test
+fun TestSKeyConfusionKidTraversalAndCritRejected(t: ^testing.Test) {
+	let now: I64 = 1950000000
+	let claims = STestBaseClaims(now)
+	let seed = STestEdSeed(7u8)
+	let signer = match Ed25519Signer.FromBytes(seed, "ed-rot-1") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("Ed25519Signer.FromBytes failed: " + e.ToString())
+			return
+		}
+	}
+	let edPub = signer.PublicKey()
+	let edPubB64 = Base64UrlEncodeBytes(edPub)
+	let ecPriv = match Base64UrlDecodeBytes(S_SEC_EC_D_B64) {
+		.Ok(b) => b
+		.Err(_) => {
+			t.Fail("decode ecPriv failed")
+			return
+		}
+	}
+	let ecPub = match stdcrypto.EcdsaP256PublicKey(ecPriv.AsSlice()) {
+		.Ok(b) => b
+		.Err(_) => {
+			t.Fail("derive ecPub failed")
+			return
+		}
+	}
+
+	let jwksJson = #"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"ed-rot-1","use":"sig","alg":"EdDSA","x":""# +
+		edPubB64 +
+		#""},{"kty":"EC","crv":"P-256","kid":"ec-rot-1","use":"sig","alg":"ES256","x":""# +
+		S_SEC_EC_X_B64 + #"","y":""# + S_SEC_EC_Y_B64 + "\"}]}"
+	let jwks = match ParseJwkSet(jwksJson) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("ParseJwkSet failed: " + e.ToString())
+			return
+		}
+	}
+
+	// CVE-2015-9235 style key confusion: sign HS256 using public key bytes as HMAC secret.
+	let forgedEdHmac = SignWithHeader(Header{ alg: .HS256; typ: "JWT"; kid: "ed-rot-1" }, claims, edPub)
+	let forgedEcHmac = SignWithHeader(Header{ alg: .HS256; typ: "JWT"; kid: "ec-rot-1" }, claims, ecPub)
+	let opts = JwsVerifyOptions{ issuer: "https://idp.lin.dev"; audience: "api-edge"; nowUnixSec: now }
+
+	// Even if HS256 is in allowedAlgs, asymmetric VerifyKey / JWKS MUST reject HS256 tokens.
+	t.Assert(
+		VerifyWithKey(forgedEdHmac, .Ed25519Pub(edPub), [.HS256, .EdDSA], opts).IsErr(),
+		"Ed25519Pub must reject HS256 key confusion",
+	)
+	t.Assert(
+		VerifyWithKey(forgedEcHmac, .EcdsaP256Pub(ecPub), [.HS256, .ES256], opts).IsErr(),
+		"EcdsaP256Pub must reject HS256 key confusion",
+	)
+	t.Assert(
+		VerifyWithJwks(forgedEdHmac, jwks, [.HS256, .EdDSA], opts).IsErr(),
+		"JWKS must reject HS256 key confusion on EdDSA kid",
+	)
+	t.Assert(
+		VerifyWithJwks(forgedEcHmac, jwks, [.HS256, .ES256], opts).IsErr(),
+		"JWKS must reject HS256 key confusion on ES256 kid",
+	)
+
+	// Cross-algorithm mismatch: valid EdDSA token rejected under ES256 key & vice versa.
+	let validEd = signer.Sign(claims)
+	let validEs = match SignEs256(claims, ecPriv, "ec-rot-1") {
+		.Ok(tok) => tok
+		.Err(e) => {
+			t.Fail("SignEs256 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(VerifyWithKey(validEd, .EcdsaP256Pub(ecPub), [.EdDSA, .ES256], opts).IsErr(), "wrong key family")
+	t.Assert(VerifyWithKey(validEs, .Ed25519Pub(edPub), [.EdDSA, .ES256], opts).IsErr(), "wrong key family")
+
+	// Traversal / control-char `kid` injection rejected in signing & JWKS lookup.
+	let secretBytes = StringToBytes(S_SEC_SECRET)
+	for badKid in ["../etc/passwd", "a/b", "a\\b", "bad\0kid"] {
+		t.Assert(SignEdDsa(claims, seed, badKid).IsErr(), "SignEdDsa must reject unsafe kid")
+		let badTok = SignWithHeader(Header{ alg: .HS256; typ: "JWT"; kid: badKid }, claims, secretBytes)
+		t.Assert(VerifyWithJwks(badTok, jwks, [.HS256, .EdDSA], opts).IsErr(), "JWKS must reject unsafe kid")
+	}
+
+	// Unsupported `crit` header extension rejected.
+	let critHdr = Base64UrlEncodeBytes(StringToBytes(#"{"alg":"HS256","typ":"JWT","crit":["b64"],"b64":false}"#))
+	let payloadB64 = Base64UrlEncodeBytes(StringToBytes(#"{"iss":"https://idp.lin.dev","exp":1950000300}"#))
+	let critTok = critHdr + "." + payloadB64 + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	t.Assert(
+		VerifyWithKey(critTok, .Hmac(StringToBytes(S_SEC_SECRET)), [.HS256], opts).IsErr(),
+		"crit extension must be rejected",
+	)
+}
+
+@Test
+fun TestSExpiryBoundariesTamperingAndMaxTokenCap(t: ^testing.Test) {
+	let now: I64 = 1950000000
+	let claims = STestBaseClaims(now)
+	let hsTok = Sign(.HS256, claims, S_SEC_SECRET)
+	let seed = STestEdSeed(19u8)
+	let signer = match Ed25519Signer.FromBytes(seed, "ed-1") {
+		.Ok(s) => s
+		.Err(_) => {
+			t.Fail("signer init failed")
+			return
+		}
+	}
+	let edTok = signer.Sign(claims)
+
+	// Exact exp boundary: exp == now + 300 -> valid at now+299, expired at now+300 (with leeway=0), valid at now+305 with leeway=10.
+	t.Assert(
+		Verify(hsTok, S_SEC_SECRET, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: now + 299 }).IsOk(),
+		"exp - 1 must pass",
+	)
+	match Verify(hsTok, S_SEC_SECRET, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: now + 300 }) {
+		.Err(e) => t.Assert(e.kind == .Expired, "exp == now must fail Expired")
+		.Ok(_) => t.Fail("exp == now must fail")
+	}
+	t.Assert(
+		Verify(hsTok, S_SEC_SECRET, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: now + 305; leewaySec: 10 }).IsOk(),
+		"within leeway must pass",
+	)
+	// Exact nbf boundary: nbf == now - 5 -> fails at now - 6, passes at now - 5.
+	match Verify(hsTok, S_SEC_SECRET, VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: now - 6 }) {
+		.Err(e) => t.Assert(e.kind == .NotBefore, "now < nbf must fail NotBefore")
+		.Ok(_) => t.Fail("now < nbf must fail")
+	}
+
+	// Single-character tamper in header, payload, and signature must all fail.
+	let dot1 = STestFindDot(hsTok, false)
+	let dot2 = STestFindDot(hsTok, true)
+	let baseOpts = VerifyOptions{ allowedAlgs: [.HS256]; nowUnixSec: now }
+	t.Assert(Verify(STestFlipTokenChar(hsTok, 2), S_SEC_SECRET, baseOpts).IsErr(), "header tamper must fail")
+	t.Assert(Verify(STestFlipTokenChar(hsTok, dot1 + 3), S_SEC_SECRET, baseOpts).IsErr(), "payload tamper must fail")
+	t.Assert(Verify(STestFlipTokenChar(hsTok, dot2 + 2), S_SEC_SECRET, baseOpts).IsErr(), "sig start tamper must fail")
+	t.Assert(
+		Verify(STestFlipTokenChar(hsTok, hsTok.Len() - 1), S_SEC_SECRET, baseOpts).IsErr(),
+		"sig end tamper must fail",
+	)
+
+	let jOpts = JwsVerifyOptions{ nowUnixSec: now }
+	let edPub = signer.PublicKey()
+	t.Assert(
+		VerifyWithKey(STestFlipTokenChar(edTok, edTok.Len() - 2), .Ed25519Pub(edPub), [.EdDSA], jOpts).IsErr(),
+		"EdDSA sig tamper must fail",
+	)
+
+	// Oversized token cap enforced before parsing.
+	let tinyCapOpts = JwsVerifyOptions{ nowUnixSec: now; maxTokenBytes: 64 }
+	match VerifyWithKey(edTok, .Ed25519Pub(edPub), [.EdDSA], tinyCapOpts) {
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "oversized token must return LimitExceeded")
+		.Ok(_) => t.Fail("oversized token must fail")
+	}
+}
+
+@Test
+fun TestSConcurrentMultiAlgSignVerifyJwksRace(t: ^testing.Test) {
+	let now: I64 = 1950000000
+	let seed = STestEdSeed(42u8)
+	let signer = match Ed25519Signer.FromBytes(seed, "ed-race-1") {
+		.Ok(s) => s
+		.Err(_) => {
+			t.Fail("signer init failed")
+			return
+		}
+	}
+	let edPubB64 = Base64UrlEncodeBytes(signer.PublicKey())
+	let jwksJson = #"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"ed-race-1","use":"sig","alg":"EdDSA","x":""# +
+		edPubB64 +
+		#""},{"kty":"EC","crv":"P-256","kid":"ec-race-1","use":"sig","alg":"ES256","x":""# +
+		S_SEC_EC_X_B64 + #"","y":""# + S_SEC_EC_Y_B64 + "\"}]}"
+	let jwks = match ParseJwkSet(jwksJson) {
+		.Ok(s) => s
+		.Err(_) => {
+			t.Fail("ParseJwkSet failed")
+			return
+		}
+	}
+	let ecPriv = match Base64UrlDecodeBytes(S_SEC_EC_D_B64) {
+		.Ok(b) => b
+		.Err(_) => {
+			t.Fail("decode ecPriv failed")
+			return
+		}
+	}
+
+	let workers: I64 = 8
+	let iters: I64 = 25
+	let done = Channel[I64].New(workers)
+	var w: I64 = 0
+	for w < workers {
+		let wid = w
+		_ = spawn {
+			var errs: I64 = 0
+			let hsOpts = VerifyOptions{
+				allowedAlgs: [.HS256, .HS512]
+				issuer: "https://idp.lin.dev"
+				nowUnixSec: now
+			}
+			let jwsOpts = JwsVerifyOptions{ issuer: "https://idp.lin.dev"; audience: "api-edge"; nowUnixSec: now }
+			var i: I64 = 0
+			for i < iters {
+				let c = STestBaseClaims(now).WithInt("wid", wid).WithInt("iter", i)
+				let hs = Sign(.HS256, c, S_SEC_SECRET)
+				match Verify(hs, S_SEC_SECRET, hsOpts) {
+					.Ok(d) => {
+						if d.claims.GetIntOr("wid", -1) != wid {
+							errs += 1
+						}
+					}
+					.Err(_) => {
+						errs += 1
+					}
+				}
+				let ed = signer.Sign(c)
+				if VerifyWithJwks(ed, jwks, [.EdDSA], jwsOpts).IsErr() {
+					errs += 1
+				}
+				if i % 5 == 0 {
+					let es = match SignEs256(c, ecPriv, "ec-race-1") {
+						.Ok(tok) => tok
+						.Err(_) => ""
+					}
+					if es.Len() == 0 || VerifyWithJwks(es, jwks, [.ES256], jwsOpts).IsErr() {
+						errs += 1
+					}
+					// Injected negative: tampered EdDSA token must always fail.
+					if VerifyWithJwks(STestFlipTokenChar(ed, ed.Len() - 1), jwks, [.EdDSA], jwsOpts).IsOk() {
+						errs += 1
+					}
+				}
+				i += 1
+			}
+			_ = done.TrySend(errs)
+		}
+		w += 1
+	}
+
+	var totalErrs: I64 = 0
+	var k: I64 = 0
+	for k < workers {
+		match <-done {
+			.Some(e) => totalErrs += e
+			.None => totalErrs += 1
+		}
+		k += 1
+	}
+	t.Equal(totalErrs, 0)
+}

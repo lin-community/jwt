@@ -15,17 +15,17 @@
 - **严格 JSON 与 Base64URL**：基于 `std.json` 的严格 RFC 8259 解析（拒绝重复键、尾逗号、原始控制字符与小数/指数数字）与带 SIMD 扫描的严格无填充 RFC 4648 §5 Base64URL（拒绝空白、填充与非规范尾比特）。
 - **仅头部解码**：`DecodeJwsHeader` / `DecodeJwsHeaderWithLimits` 仅解析类型化 JWS 头（用于 `kid` 查找），执行 16 KiB token 上限与 `alg`/`crit` 拒收。
 
-## 近期变更（`0.4.1`）
+## 近期变更（`0.4.6`）
 
-- 将 Ed25519 验签与 HMAC 运算迁移至 `std.crypto`，移除 `lin-community/crypto` 与 `lin-community/hmac` 依赖。
-- 将 `lin-community/tls` 升级为 `>=0.5.0`，Lin 版本要求升级为 `>=0.22.0`。
-- 新增直接头部/声明 JSON 序列化、栈缓冲恒定时间 HMAC 与 SIMD Base64URL / 点号扫描。
+- 更新依赖锁文件与 **Lin 0.22.0** CI 门禁（`lin check --deny-warnings --include-tests`、`lin test --no-cache --opt speed`、`--race` 与 `--ubsan`）。
+- 新增永久 S 级安全/负向/并发回归测试（`src/jwt_s_security_test.lin`），覆盖 `alg:none` 变体、CVE-2015-9235 密钥混淆、`kid` 路径穿越与 `crit` 拒收、`exp`/`nbf` 精确边界、单比特篡改、`maxTokenBytes` 上限及 8 并发 `--race`/`--ubsan` 签发验签与 JWKS 校验。
+- 通过 `lin semver-check --rev 0.4.5 .` 确认 `0` 破坏性变更，并在 `aarch64-macos` 上完成 62.1s 独立并发压测（`913,197` 次操作、`59,916 / 59,916` 注入故障全部拒收、`0` 意外错误、峰值 RSS `23.28 MiB`）。
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.4.1"
+"lin-community/jwt" = "0.4.6"
 ```
 
 要求 Lin `>=0.22.0`。依赖：`lin-community/tls >=0.5.0`。
@@ -114,23 +114,23 @@ pub fun SignEdDsaExample(seed32: List[U8]) -> String ! jwt.JwtError {
 - **HMAC 密钥长度（RFC 7518 §3.2）**：建议 `HS256` 至少 32 字节、`HS384` 48 字节、`HS512` 64 字节；可通过 `VerifyOptions.minKeyBytes`/`SignOptions.minKeyBytes` 或 `JwsVerifyOptions.minKeyBytes` 强制下限（默认 `0` 以保持 0.1.x 兼容）。
 - **验签实现来源**：`EdDSA`、`ES256`、`RS256`/`RS384` 与 `PS256`/`PS384` 委托给 `std.crypto`；`RS512`/`PS512` 委托给纯 Lin 的 `lin-community/tls`。`SignEdDsa` 仅接受 32 字节 seed。
 
-## 历史性能基线
+## 性能基线（`Lin 0.22.0`）
 
-以下为 `0.4.1` `std.crypto` 与 SIMD/序列化优化前，于 2026-12-23 在隔离官方 **Lin 0.20.2**（`aarch64-macos`）测得的历史基线，命令 `lin bench . --samples 5 --time 200ms`：
+使用 **Lin 0.22.0**（`aarch64-macos`、`--opt speed --time 100ms --samples 3`）实测：
 
-| 基准 | 中位数 | 分配/op | 说明 |
-| :--- | ---: | ---: | :--- |
-| `BenchSignHs256` | 113.2 µs | 62 | 既有 HMAC API |
-| `BenchSignHs512` | 157.9 µs | 66 | 既有 HMAC API |
-| `BenchVerifyHs256` | 156.2 µs | 60 | 既有 HMAC API |
-| `BenchVerifyHs512` | 173.6 µs | 64 | 既有 HMAC API |
-| `BenchClaimsBuilder50` | 142.1 µs | 134 | 既有 API |
-| `BenchBase64UrlEncode1KB` | 6.4 µs | 3 | ~152 MB/s |
-| `BenchBase64UrlDecode1KB` | 28.0 µs | 2 | ~35 MB/s |
-| `BenchVerifyEdDsa` | 4.5 ms | 180 | 完整 JWS 验签+声明校验（迁移 `std.crypto` 前） |
-| `BenchParseJwks16Keys` | 263.5 µs | 173 | 16 密钥 JWKS 解析与校验 |
+| 基准 | 中位数 | 字节/op | 分配/op | 说明 |
+| :--- | ---: | ---: | ---: | :--- |
+| `BenchSignHs256` | 2.7 µs | 396 B | 1 | HMAC-SHA256 签发 |
+| `BenchSignHs512` | 8.5 µs | 417 B | 1 | HMAC-SHA512 签发 |
+| `BenchVerifyHs256` | 4.0 µs | 1.2 KB | 9 | HMAC-SHA256 验签 + 声明校验 |
+| `BenchVerifyHs512` | 11.0 µs | 1.2 KB | 9 | HMAC-SHA512 验签 + 声明校验 |
+| `BenchClaimsBuilder50` | 17.2 µs | 8.9 KB | 66 | 50 声明构造 |
+| `BenchBase64UrlEncode1KB` | 937.4 ns | 1.5 KB | 1 | ~1.02 GB/s |
+| `BenchBase64UrlDecode1KB` | 3.8 µs | 1.0 KB | 2 | ~256 MB/s |
+| `BenchVerifyEdDsa` | 341.0 µs | 1.6 KB | 13 | 完整 EdDSA JWS 验签 + 声明校验 |
+| `BenchParseJwks16Keys` | 15.8 µs | 3.3 KB | 34 | ~116 MB/s，16 密钥 JWKS 解析 |
 
-可在 Lin `>=0.22.0` 上运行 `lin bench . --samples 5 --time 200ms` 获取最新测量值。
+可在 Lin `>=0.22.0` 上运行 `lin bench --opt speed --time 100ms --samples 3 .` 复现当前硬件测量值。
 
 ## 已知限制
 

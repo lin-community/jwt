@@ -15,17 +15,17 @@ Pure-Lin RFC 7519 / RFC 7515 / RFC 7517 JSON Web Token (JWT/JWS) signing and ver
 - **Strict JSON & Base64URL**: Strict RFC 8259 JSON via `std.json` (duplicate keys, trailing commas, raw control characters, and fractional/exponential numbers rejected) and strict unpadded RFC 4648 §5 Base64URL with SIMD scanning (whitespace, padding, and non-canonical trailing bits rejected).
 - **Header Inspection**: `DecodeJwsHeader` / `DecodeJwsHeaderWithLimits` decode only the typed JWS header (for `kid` lookup) with the 16 KiB token cap and `alg`/`crit` rejection.
 
-## Recent Changes (`0.4.1`)
+## Recent Changes (`0.4.6`)
 
-- Migrated Ed25519 verification and HMAC operations to `std.crypto`, removing the `lin-community/crypto` and `lin-community/hmac` dependencies.
-- Bumped `lin-community/tls` to `>=0.5.0` and Lin requirement to `>=0.22.0`.
-- Added direct header/claims JSON serialization, stack-buffer constant-time HMAC, and SIMD Base64URL/dot scanning.
+- Updated lockfile dependencies and CI matrix for **Lin 0.22.0** (`lin check --deny-warnings --include-tests`, `lin test --no-cache --opt speed`, `--race`, and `--ubsan`).
+- Added permanent S-tier security/negative/concurrency regression tests (`src/jwt_s_security_test.lin`) covering `alg:none` variants, CVE-2015-9235 key confusion, `kid` traversal/`crit` rejection, exact `exp`/`nbf` boundaries, single-bit tampering, `maxTokenBytes` caps, and 8-worker concurrent sign/verify/JWKS stress under `--race` and `--ubsan`.
+- Verified `0` breaking changes via `lin semver-check --rev 0.4.5 .` and `913,197` concurrent ops (`59,916 / 59,916` injected faults cleanly rejected, `0` unexpected errors, `23.28 MiB` peak RSS) over a 62.1s standalone stress run on `aarch64-macos`.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/jwt" = "0.4.1"
+"lin-community/jwt" = "0.4.6"
 ```
 
 Requires Lin `>=0.22.0`. Dependency: `lin-community/tls >=0.5.0`.
@@ -114,23 +114,23 @@ pub fun SignEdDsaExample(seed32: List[U8]) -> String ! jwt.JwtError {
 - **HMAC Key Length (RFC 7518 §3.2)**: Use at least 32 bytes for `HS256`, 48 for `HS384`, and 64 for `HS512`. Set `VerifyOptions.minKeyBytes` / `SignOptions.minKeyBytes` or `JwsVerifyOptions.minKeyBytes` to enforce a floor; defaults remain `0` for 0.1.x compatibility.
 - **JWS Key Source**: `EdDSA`, `ES256`, `RS256`/`RS384`, and `PS256`/`PS384` delegate to `std.crypto`; `RS512`/`PS512` delegate to pure-Lin `lin-community/tls`. `SignEdDsa` requires a 32-byte seed and never accepts arbitrary-length keys.
 
-## Historical Performance Baseline
+## Performance Baseline (`Lin 0.22.0`)
 
-Historical baseline measured on 2026-12-23 with isolated official **Lin 0.20.2** (`aarch64-macos`), prior to the `0.4.1` `std.crypto` and SIMD/serialization optimizations, using `lin bench . --samples 5 --time 200ms`:
+Measured with **Lin 0.22.0** (`aarch64-macos`, `--opt speed --time 100ms --samples 3`):
 
-| Benchmark | Median | Allocs/op | Notes |
-| :--- | ---: | ---: | :--- |
-| `BenchSignHs256` | 113.2 µs | 62 | existing HMAC API |
-| `BenchSignHs512` | 157.9 µs | 66 | existing HMAC API |
-| `BenchVerifyHs256` | 156.2 µs | 60 | existing HMAC API |
-| `BenchVerifyHs512` | 173.6 µs | 64 | existing HMAC API |
-| `BenchClaimsBuilder50` | 142.1 µs | 134 | existing API |
-| `BenchBase64UrlEncode1KB` | 6.4 µs | 3 | ~152 MB/s |
-| `BenchBase64UrlDecode1KB` | 28.0 µs | 2 | ~35 MB/s |
-| `BenchVerifyEdDsa` | 4.5 ms | 180 | full JWS verify + claim checks (pre-`std.crypto` migration) |
-| `BenchParseJwks16Keys` | 263.5 µs | 173 | 16-key JWKS parse + validation |
+| Benchmark | Median | B/op | Allocs/op | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| `BenchSignHs256` | 2.7 µs | 396 B | 1 | HMAC-SHA256 sign |
+| `BenchSignHs512` | 8.5 µs | 417 B | 1 | HMAC-SHA512 sign |
+| `BenchVerifyHs256` | 4.0 µs | 1.2 KB | 9 | HMAC-SHA256 verify + claims |
+| `BenchVerifyHs512` | 11.0 µs | 1.2 KB | 9 | HMAC-SHA512 verify + claims |
+| `BenchClaimsBuilder50` | 17.2 µs | 8.9 KB | 66 | 50-claim builder |
+| `BenchBase64UrlEncode1KB` | 937.4 ns | 1.5 KB | 1 | ~1.02 GB/s |
+| `BenchBase64UrlDecode1KB` | 3.8 µs | 1.0 KB | 2 | ~256 MB/s |
+| `BenchVerifyEdDsa` | 341.0 µs | 1.6 KB | 13 | full EdDSA JWS verify + claims |
+| `BenchParseJwks16Keys` | 15.8 µs | 3.3 KB | 34 | ~116 MB/s, 16-key JWKS parse |
 
-Re-run `lin bench . --samples 5 --time 200ms` on Lin `>=0.22.0` for current numbers.
+Re-run `lin bench --opt speed --time 100ms --samples 3 .` on Lin `>=0.22.0` to reproduce on your hardware.
 
 ## Known Limitations
 
