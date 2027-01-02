@@ -1,0 +1,535 @@
+//! Header and Claims JSON parsing (zero-DOM ASCII fast paths + strict `std.json` fallback).
+
+import std.json
+
+struct FastHeaderFields {
+	alg: String
+	typ: String
+	kid: String
+	hasKid: Bool
+}
+
+/// Zero-DOM fast path for flat ASCII JOSE header JSON objects containing only
+/// `"alg"`, `"typ"`, and/or `"kid"`. Returns `.None` on `"crit"`, unknown keys,
+/// duplicate keys, escapes, non-ASCII, or syntax edge cases so strict `ParseJsonStrict`
+/// produces exact error diagnostics.
+fun TryFastParseHeaderFields(rawJson: String) -> ?FastHeaderFields {
+	let raw = rawJson.Bytes()
+	let n = raw.Len()
+	var pos = SkipJsonWs(raw, 0)
+	if pos >= n || raw[pos] != b'{' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos >= n || raw[pos] == b'}' {
+		return .None
+	}
+	var alg = ""
+	var typ = ""
+	var kid = ""
+	var seenMask: U32 = 0u32
+	for true {
+		let kEnd = ScanSimpleAsciiJsonStr(raw, pos)
+		if kEnd < 0 {
+			return .None
+		}
+		let kStart = pos + 1
+		if kEnd - kStart != 3 {
+			return .None
+		}
+		let c0 = raw[kStart]
+		let c1 = raw[kStart + 1]
+		let c2 = raw[kStart + 2]
+		var kind: I64 = -1
+		if c0 == b'a' && c1 == b'l' && c2 == b'g' {
+			kind = 0
+		} else if c0 == b't' && c1 == b'y' && c2 == b'p' {
+			kind = 1
+		} else if c0 == b'k' && c1 == b'i' && c2 == b'd' {
+			kind = 2
+		} else {
+			return .None
+		}
+		let bit = 1u32 << (kind as U32)
+		if (seenMask & bit) != 0u32 {
+			return .None
+		}
+		seenMask |= bit
+		pos = SkipJsonWs(raw, kEnd + 1)
+		if pos >= n || raw[pos] != b':' {
+			return .None
+		}
+		pos = SkipJsonWs(raw, pos + 1)
+		let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+		if vEnd < 0 {
+			return .None
+		}
+		let val = rawJson.Slice(pos + 1, vEnd)
+		if kind == 0 {
+			alg = val
+		} else if kind == 1 {
+			typ = val
+		} else {
+			kid = val
+		}
+		pos = SkipJsonWs(raw, vEnd + 1)
+		if pos >= n {
+			return .None
+		}
+		if raw[pos] == b',' {
+			pos = SkipJsonWs(raw, pos + 1)
+		} else if raw[pos] == b'}' {
+			pos = SkipJsonWs(raw, pos + 1)
+			if pos != n || (seenMask & 1u32) == 0u32 {
+				return .None
+			}
+			return .Some(FastHeaderFields{
+				alg: alg
+				typ: typ
+				kid: kid
+				hasKid: (seenMask & 4u32) != 0u32
+			})
+		} else {
+			return .None
+		}
+	}
+	.None
+}
+
+fun ParseHeaderJson(rawJson: String) -> Header ! JwtError {
+	if rawJson == HDR_JSON_HS256 || rawJson == #"{"typ":"JWT","alg":"HS256"}"# {
+		return .Ok(Header{ alg: .HS256; typ: "JWT"; kid: "" })
+	}
+	if rawJson == HDR_JSON_HS384 || rawJson == #"{"typ":"JWT","alg":"HS384"}"# {
+		return .Ok(Header{ alg: .HS384; typ: "JWT"; kid: "" })
+	}
+	if rawJson == HDR_JSON_HS512 || rawJson == #"{"typ":"JWT","alg":"HS512"}"# {
+		return .Ok(Header{ alg: .HS512; typ: "JWT"; kid: "" })
+	}
+	if let .Some(fast) = TryFastParseHeaderFields(rawJson) {
+		let alg = try ParseAlg(fast.alg)
+		return .Ok(Header{ alg: alg; typ: fast.typ; kid: fast.kid })
+	}
+	let root = try ParseJsonStrict(rawJson)
+	match root {
+		.Obj(entries) => {
+			var hasAlg = false
+			var alg: Alg = .HS256
+			var typ = ""
+			var kid = ""
+			for key, val in entries {
+				if key == "crit" {
+					return .Err(JwtErr(.InvalidFormat, "jwt: unsupported critical header extension 'crit'"))
+				} else if key == "alg" {
+					match val {
+						.Str(s) => {
+							alg = try ParseAlg(s)
+							hasAlg = true
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: header 'alg' must be a string"))
+					}
+				} else if key == "typ" {
+					match val {
+						.Str(s) => typ = s
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: header 'typ' must be a string"))
+					}
+				} else if key == "kid" {
+					match val {
+						.Str(s) => kid = s
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: header 'kid' must be a string"))
+					}
+				}
+			}
+			if !hasAlg {
+				return .Err(JwtErr(.InvalidAlgorithm, "jwt: missing required 'alg' in header"))
+			}
+			.Ok(Header{ alg: alg; typ: typ; kid: kid })
+		}
+		_ => .Err(JwtErr(.InvalidFormat, "jwt: header must be a JSON object"))
+	}
+}
+
+struct ParsedClaims {
+	claims: Claims
+	hasExp: Bool
+	hasNbf: Bool
+	hasIat: Bool
+	hasIss: Bool
+	hasSub: Bool
+	hasAud: Bool
+}
+
+struct ScannedJsonInt {
+	value: I64
+	nextPos: I64
+}
+
+/// Parses a strict RFC 8259 integer token at `pos` (rejecting leading zeros, floats,
+/// exponents, or I64 positive overflow). Returns `.Some(ScannedJsonInt)` or `.None`.
+@NoGC
+fun TryScanStrictJsonInt(raw: Slice[U8], pos0: I64) -> ?ScannedJsonInt {
+	let n = raw.Len()
+	var pos = pos0
+	if pos >= n {
+		return .None
+	}
+	var neg = false
+	if raw[pos] == b'-' {
+		neg = true
+		pos += 1
+		if pos >= n {
+			return .None
+		}
+	}
+	let d0 = raw[pos]
+	if d0 < b'0' || d0 > b'9' {
+		return .None
+	}
+	var val: I64 = (d0 - b'0') as I64
+	pos += 1
+	if d0 == b'0' {
+		if pos < n && raw[pos] >= b'0' && raw[pos] <= b'9' {
+			return .None
+		}
+	} else {
+		for pos < n {
+			let db = raw[pos]
+			if db >= b'0' && db <= b'9' {
+				let d = (db - b'0') as I64
+				if val > (I64_MAX_VAL - d) / 10 {
+					return .None
+				}
+				val = val * 10 + d
+				pos += 1
+			} else {
+				break
+			}
+		}
+	}
+	if pos < n && (raw[pos] == b'.' || raw[pos] == b'e' || raw[pos] == b'E') {
+		return .None
+	}
+	.Some(ScannedJsonInt{ value: if neg { -val } else { val }; nextPos: pos })
+}
+
+/// Zero-DOM fast path for flat ASCII RFC 7519 payloads containing registered claims
+/// (`iss`, `sub`, `jti`, `aud`, `exp`, `nbf`, `iat`) and/or flat scalar custom claims
+/// (unescaped ASCII string, strict integer, bool, null). Returns `.None` to fall back to
+/// strict `ParseJsonStrict` on any escape, non-ASCII byte, nested object/array in custom
+/// claims, duplicate key, float/exponent, or syntax edge case.
+fun TryFastParseClaimsJson(rawJson: String) -> ?ParsedClaims {
+	let raw = rawJson.Bytes()
+	let n = raw.Len()
+	var pos = SkipJsonWs(raw, 0)
+	if pos >= n || raw[pos] != b'{' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos >= n {
+		return .None
+	}
+	var claims = Claims.New()
+	var hasExp = false
+	var hasNbf = false
+	var hasIat = false
+	var hasIss = false
+	var hasSub = false
+	var hasAud = false
+	var seenMask: U32 = 0u32
+
+	if raw[pos] == b'}' {
+		pos = SkipJsonWs(raw, pos + 1)
+		if pos != n {
+			return .None
+		}
+		return .Some(ParsedClaims{
+			claims: claims
+			hasExp: false
+			hasNbf: false
+			hasIat: false
+			hasIss: false
+			hasSub: false
+			hasAud: false
+		})
+	}
+
+	for true {
+		let kEnd = ScanSimpleAsciiJsonStr(raw, pos)
+		if kEnd < 0 {
+			return .None
+		}
+		let kStart = pos + 1
+		let kLen = kEnd - kStart
+		var kind: I64 = -1
+		if kLen == 3 {
+			let c0 = raw[kStart]
+			let c1 = raw[kStart + 1]
+			let c2 = raw[kStart + 2]
+			if c0 == b'i' && c1 == b's' && c2 == b's' {
+				kind = 0
+			} else if c0 == b's' && c1 == b'u' && c2 == b'b' {
+				kind = 1
+			} else if c0 == b'j' && c1 == b't' && c2 == b'i' {
+				kind = 2
+			} else if c0 == b'a' && c1 == b'u' && c2 == b'd' {
+				kind = 3
+			} else if c0 == b'e' && c1 == b'x' && c2 == b'p' {
+				kind = 4
+			} else if c0 == b'n' && c1 == b'b' && c2 == b'f' {
+				kind = 5
+			} else if c0 == b'i' && c1 == b'a' && c2 == b't' {
+				kind = 6
+			}
+		}
+
+		pos = SkipJsonWs(raw, kEnd + 1)
+		if pos >= n || raw[pos] != b':' {
+			return .None
+		}
+		pos = SkipJsonWs(raw, pos + 1)
+		if pos >= n {
+			return .None
+		}
+
+		if kind >= 0 {
+			let bit = 1u32 << (kind as U32)
+			if (seenMask & bit) != 0u32 {
+				return .None
+			}
+			seenMask |= bit
+			if kind <= 2 {
+				let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+				if vEnd < 0 {
+					return .None
+				}
+				let s = rawJson.Slice(pos + 1, vEnd)
+				if kind == 0 {
+					claims.iss = s
+					hasIss = true
+				} else if kind == 1 {
+					claims.sub = s
+					hasSub = true
+				} else {
+					claims.jti = s
+				}
+				pos = vEnd + 1
+			} else if kind == 3 {
+				hasAud = true
+				if raw[pos] == b'"' {
+					let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+					if vEnd < 0 {
+						return .None
+					}
+					claims.aud.Push(rawJson.Slice(pos + 1, vEnd))
+					pos = vEnd + 1
+				} else if raw[pos] == b'[' {
+					pos = SkipJsonWs(raw, pos + 1)
+					if pos >= n {
+						return .None
+					}
+					if raw[pos] == b']' {
+						pos += 1
+					} else {
+						for true {
+							let itemEnd = ScanSimpleAsciiJsonStr(raw, pos)
+							if itemEnd < 0 {
+								return .None
+							}
+							claims.aud.Push(rawJson.Slice(pos + 1, itemEnd))
+							pos = SkipJsonWs(raw, itemEnd + 1)
+							if pos >= n {
+								return .None
+							}
+							if raw[pos] == b',' {
+								pos = SkipJsonWs(raw, pos + 1)
+							} else if raw[pos] == b']' {
+								pos += 1
+								break
+							} else {
+								return .None
+							}
+						}
+					}
+				} else {
+					return .None
+				}
+			} else {
+				let intRes = match TryScanStrictJsonInt(raw, pos) {
+					.Some(pair) => pair
+					.None => return .None
+				}
+				let signedVal = intRes.value
+				pos = intRes.nextPos
+				if kind == 4 {
+					claims.exp = signedVal
+					hasExp = true
+				} else if kind == 5 {
+					claims.nbf = signedVal
+					hasNbf = true
+				} else {
+					claims.iat = signedVal
+					hasIat = true
+				}
+			}
+		} else {
+			let key = rawJson.Slice(kStart, kEnd)
+			if claims.extra.Has(key) {
+				return .None
+			}
+			let b = raw[pos]
+			if b == b'"' {
+				let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+				if vEnd < 0 {
+					return .None
+				}
+				claims.extra.Set(key, json.Value.Str(rawJson.Slice(pos + 1, vEnd)))
+				pos = vEnd + 1
+			} else if b == b't' {
+				if pos + 4 > n || raw[pos + 1] != b'r' || raw[pos + 2] != b'u' || raw[pos + 3] != b'e' {
+					return .None
+				}
+				claims.extra.Set(key, json.Value.Bool(true))
+				pos += 4
+			} else if b == b'f' {
+				if pos + 5 > n || raw[pos + 1] != b'a' || raw[pos + 2] != b'l' ||
+						raw[pos + 3] != b's' || raw[pos + 4] != b'e' {
+					return .None
+				}
+				claims.extra.Set(key, json.Value.Bool(false))
+				pos += 5
+			} else if b == b'n' {
+				if pos + 4 > n || raw[pos + 1] != b'u' || raw[pos + 2] != b'l' || raw[pos + 3] != b'l' {
+					return .None
+				}
+				claims.extra.Set(key, json.Value.Null)
+				pos += 4
+			} else if b == b'-' || (b >= b'0' && b <= b'9') {
+				let intRes = match TryScanStrictJsonInt(raw, pos) {
+					.Some(pair) => pair
+					.None => return .None
+				}
+				claims.extra.Set(key, json.Value.Int(intRes.value))
+				pos = intRes.nextPos
+			} else {
+				return .None
+			}
+		}
+
+		pos = SkipJsonWs(raw, pos)
+		if pos >= n {
+			return .None
+		}
+		if raw[pos] == b',' {
+			pos = SkipJsonWs(raw, pos + 1)
+		} else if raw[pos] == b'}' {
+			pos = SkipJsonWs(raw, pos + 1)
+			if pos != n {
+				return .None
+			}
+			return .Some(ParsedClaims{
+				claims: claims
+				hasExp: hasExp
+				hasNbf: hasNbf
+				hasIat: hasIat
+				hasIss: hasIss
+				hasSub: hasSub
+				hasAud: hasAud
+			})
+		} else {
+			return .None
+		}
+	}
+	.None
+}
+
+fun ParseClaimsJson(rawJson: String) -> ParsedClaims ! JwtError {
+	if let .Some(fast) = TryFastParseClaimsJson(rawJson) {
+		return .Ok(fast)
+	}
+	let root = try ParseJsonStrict(rawJson)
+	match root {
+		.Obj(entries) => {
+			var claims = Claims.New()
+			var hasExp = false
+			var hasNbf = false
+			var hasIat = false
+			var hasIss = false
+			var hasSub = false
+			var hasAud = false
+			for k, v in entries {
+				if k == "iss" {
+					match v {
+						.Str(s) => {
+							claims.iss = s
+							hasIss = true
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'iss' must be a string"))
+					}
+				} else if k == "sub" {
+					match v {
+						.Str(s) => {
+							claims.sub = s
+							hasSub = true
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'sub' must be a string"))
+					}
+				} else if k == "jti" {
+					match v {
+						.Str(s) => claims.jti = s
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'jti' must be a string"))
+					}
+				} else if k == "aud" {
+					hasAud = true
+					match v {
+						.Str(s) => claims.aud.Push(s)
+						.Arr(items) => {
+							for item in items {
+								match item {
+									.Str(s) => claims.aud.Push(s)
+									_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'aud' array elements must be strings"))
+								}
+							}
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'aud' must be a string or array of strings"))
+					}
+				} else if k == "exp" {
+					match v {
+						.Int(n) => {
+							claims.exp = n
+							hasExp = true
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'exp' must be an integer NumericDate"))
+					}
+				} else if k == "nbf" {
+					match v {
+						.Int(n) => {
+							claims.nbf = n
+							hasNbf = true
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'nbf' must be an integer NumericDate"))
+					}
+				} else if k == "iat" {
+					match v {
+						.Int(n) => {
+							claims.iat = n
+							hasIat = true
+						}
+						_ => return .Err(JwtErr(.InvalidFormat, "jwt: claim 'iat' must be an integer NumericDate"))
+					}
+				} else {
+					claims.extra.Set(k, v)
+				}
+			}
+			.Ok(ParsedClaims{
+				claims: claims
+				hasExp: hasExp
+				hasNbf: hasNbf
+				hasIat: hasIat
+				hasIss: hasIss
+				hasSub: hasSub
+				hasAud: hasAud
+			})
+		}
+		_ => .Err(JwtErr(.InvalidFormat, "jwt: payload must be a JSON object"))
+	}
+}

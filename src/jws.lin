@@ -3,358 +3,7 @@
 
 import std.crypto as stdcrypto
 import std.encoding
-import std.json
 import tls
-
-/// Supported JWS signing algorithms (RFC 7518).
-///
-/// The insecure `"none"` algorithm is intentionally unrepresentable and strictly rejected.
-pub enum JwsAlg {
-	HS256
-	HS384
-	HS512
-	EdDSA
-	ES256
-	RS256
-	RS384
-	RS512
-	PS256
-	PS384
-	PS512
-}
-
-/// Parses a JWS `"alg"` header identifier, explicitly rejecting `"none"` (case-insensitively),
-/// empty strings, and unsupported algorithms.
-pub fun ParseJwsAlg(name: String) -> JwsAlg ! JwtError {
-	if name.Len() == 0 {
-		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: missing 'alg' in header"))
-	}
-	if AsciiEqualsIgnoreCase(name, "none") {
-		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: insecure 'none' algorithm is rejected"))
-	}
-	if name == "HS256" {
-		return .Ok(.HS256)
-	}
-	if name == "HS384" {
-		return .Ok(.HS384)
-	}
-	if name == "HS512" {
-		return .Ok(.HS512)
-	}
-	if name == "EdDSA" {
-		return .Ok(.EdDSA)
-	}
-	if name == "ES256" {
-		return .Ok(.ES256)
-	}
-	if name == "RS256" {
-		return .Ok(.RS256)
-	}
-	if name == "RS384" {
-		return .Ok(.RS384)
-	}
-	if name == "RS512" {
-		return .Ok(.RS512)
-	}
-	if name == "PS256" {
-		return .Ok(.PS256)
-	}
-	if name == "PS384" {
-		return .Ok(.PS384)
-	}
-	if name == "PS512" {
-		return .Ok(.PS512)
-	}
-	.Err(JwtError.New(.InvalidAlgorithm, "jwt: unsupported algorithm '${name}'"))
-}
-
-def JwsAlg {
-	/// Parses a JWS `"alg"` string into a `JwsAlg`.
-	pub fun Parse(name: String) -> JwsAlg ! JwtError {
-		ParseJwsAlg(name)
-	}
-
-	/// Returns `true` if `self` and `other` denote the same algorithm.
-	pub fun Equals(self, other: JwsAlg) -> Bool {
-		self.ToString() == other.ToString()
-	}
-
-	/// Returns `true` for HMAC algorithms (`HS256`/`HS384`/`HS512`).
-	pub fun IsHmac(self) -> Bool {
-		match self {
-			.HS256 => true
-			.HS384 => true
-			.HS512 => true
-			_ => false
-		}
-	}
-
-	/// Returns `true` for RSA algorithms (`RS*` and `PS*`).
-	pub fun IsRsa(self) -> Bool {
-		match self {
-			.RS256 => true
-			.RS384 => true
-			.RS512 => true
-			.PS256 => true
-			.PS384 => true
-			.PS512 => true
-			_ => false
-		}
-	}
-
-	/// Returns the expected raw signature byte length for fixed-size algorithms
-	/// (`-1` for RSA where the length equals the modulus size).
-	pub fun SignatureSize(self) -> I64 {
-		match self {
-			.HS256 => 32
-			.HS384 => 48
-			.HS512 => 64
-			.EdDSA => 64
-			.ES256 => 64
-			_ => -1
-		}
-	}
-}
-
-def JwsAlg: Eq {
-	pub fun Eq(self, other: JwsAlg) -> Bool {
-		self.Equals(other)
-	}
-}
-
-def JwsAlg: ToString {
-	/// Returns the canonical RFC 7518 algorithm identifier.
-	pub fun ToString(self) -> String {
-		match self {
-			.HS256 => "HS256"
-			.HS384 => "HS384"
-			.HS512 => "HS512"
-			.EdDSA => "EdDSA"
-			.ES256 => "ES256"
-			.RS256 => "RS256"
-			.RS384 => "RS384"
-			.RS512 => "RS512"
-			.PS256 => "PS256"
-			.PS384 => "PS384"
-			.PS512 => "PS512"
-		}
-	}
-}
-
-/// Public verification key bound to an algorithm family.
-pub enum VerifyKey {
-	Hmac(List[U8])
-	Ed25519Pub(List[U8])
-	EcdsaP256Pub(List[U8])
-	RsaPub(tls.RsaPublicKey)
-}
-
-/// RFC 7515 JOSE Header decoded into typed `JwsAlg`.
-pub struct JwsHeader {
-	pub alg: JwsAlg = .HS256
-	pub typ: String = "JWT"
-	pub kid: String = ""
-}
-
-def JwsHeader {
-	/// Creates a standard JWS header (`typ = "JWT"`) for `alg`.
-	pub fun New(alg: JwsAlg) -> JwsHeader {
-		JwsHeader{ alg: alg; typ: "JWT"; kid: "" }
-	}
-
-	/// Creates a standard JWS header (`typ = "JWT"`) for `alg` with key ID `kid`.
-	pub fun WithKid(alg: JwsAlg, kid: String) -> JwsHeader {
-		JwsHeader{ alg: alg; typ: "JWT"; kid: kid }
-	}
-}
-
-/// Decoded JWS token returned by `VerifyWithKey` and `VerifyWithJwks`.
-pub struct JwsDecodedToken {
-	pub header: JwsHeader
-	pub claims: Claims
-	pub rawHeader: String = ""
-	pub rawPayload: String = ""
-	pub signature: List[U8] = []
-	pub hasExp: Bool = false
-	pub hasNbf: Bool = false
-	pub hasIat: Bool = false
-	pub hasIss: Bool = false
-	pub hasSub: Bool = false
-	pub hasAud: Bool = false
-}
-
-/// Verification and claim-validation options for `VerifyWithKey` / `VerifyWithJwks`.
-///
-/// `maxTokenBytes` defaults to 16 KiB and is enforced before any parsing or allocation.
-pub struct JwsVerifyOptions {
-	pub issuer: String = ""
-	pub audience: String = ""
-	pub subject: String = ""
-	pub leewaySec: I64 = 0
-	pub nowUnixSec: I64 = -1
-	pub validateTime: Bool = true
-	pub maxTokenBytes: I64 = 16_384
-	pub minKeyBytes: I64 = 0
-}
-
-def JwsVerifyOptions {
-	/// Returns default verification options (`maxTokenBytes = 16 KiB`, time validation on).
-	pub fun Default() -> JwsVerifyOptions {
-		JwsVerifyOptions{}
-	}
-}
-
-fun JwsAlgInList(alg: JwsAlg, list: List[JwsAlg]) -> Bool {
-	for item in list {
-		if item.Equals(alg) {
-			return true
-		}
-	}
-	false
-}
-
-fun IsSafeJwsKid(kid: String) -> Bool {
-	if kid.Len() == 0 || kid.Len() > 256 {
-		return false
-	}
-	var i: I64 = 0
-	for i < kid.Len() {
-		let b = kid.ByteAt(i)
-		if b < 0x20 as U8 || b == 0x7F as U8 {
-			return false
-		}
-		if b == b'/' || b == b'\\' {
-			return false
-		}
-		i += 1
-	}
-	if kid.Contains("..") {
-		return false
-	}
-	true
-}
-
-fun SerializeJwsHeader(header: JwsHeader) -> String {
-	SerializeHeaderFields(header.alg.ToString(), header.typ, header.kid)
-}
-
-fun ParseJwsHeaderJson(rawJson: String) -> JwsHeader ! JwtError {
-	// Zero-allocation fast path for canonical compact JOSE headers without `kid`.
-	if rawJson == #"{"alg":"EdDSA","typ":"JWT"}"# || rawJson == #"{"typ":"JWT","alg":"EdDSA"}"# {
-		return .Ok(JwsHeader{ alg: .EdDSA; typ: "JWT"; kid: "" })
-	}
-	if rawJson == #"{"alg":"HS256","typ":"JWT"}"# || rawJson == #"{"typ":"JWT","alg":"HS256"}"# {
-		return .Ok(JwsHeader{ alg: .HS256; typ: "JWT"; kid: "" })
-	}
-	if rawJson == #"{"alg":"ES256","typ":"JWT"}"# || rawJson == #"{"typ":"JWT","alg":"ES256"}"# {
-		return .Ok(JwsHeader{ alg: .ES256; typ: "JWT"; kid: "" })
-	}
-	let root = try ParseJsonStrict(rawJson)
-	match root {
-		.Obj(entries) => {
-			var hasAlg = false
-			var alg: JwsAlg = .HS256
-			var typ = ""
-			var kid = ""
-			let keys = entries.Keys()
-			for key in keys {
-				let val = match entries.Get(key) {
-					.Some(v) => v
-					.None => return .Err(JwtError.New(.InvalidFormat, "jwt: missing header value"))
-				}
-				if key == "crit" {
-					return .Err(JwtError.New(.InvalidFormat, "jwt: unsupported critical header extension 'crit'"))
-				} else if key == "alg" {
-					match val {
-						.Str(s) => {
-							alg = try ParseJwsAlg(s)
-							hasAlg = true
-						}
-						_ => return .Err(JwtError.New(.InvalidFormat, "jwt: header 'alg' must be a string"))
-					}
-				} else if key == "typ" {
-					match val {
-						.Str(s) => {
-							typ = s
-						}
-						_ => return .Err(JwtError.New(.InvalidFormat, "jwt: header 'typ' must be a string"))
-					}
-				} else if key == "kid" {
-					match val {
-						.Str(s) => {
-							if s.Len() > 0 && !IsSafeJwsKid(s) {
-								return .Err(JwtError.New(.InvalidInput, "jwt: header 'kid' is invalid"))
-							}
-							kid = s
-						}
-						_ => return .Err(JwtError.New(.InvalidFormat, "jwt: header 'kid' must be a string"))
-					}
-				}
-			}
-			if !hasAlg {
-				return .Err(JwtError.New(.InvalidAlgorithm, "jwt: missing required 'alg' in header"))
-			}
-			.Ok(JwsHeader{ alg: alg; typ: typ; kid: kid })
-		}
-		_ => .Err(JwtError.New(.InvalidFormat, "jwt: header must be a JSON object"))
-	}
-}
-
-struct SplitJws {
-	token: String
-	firstDot: I64
-	secondDot: I64
-	rawHeader: String
-	header: JwsHeader
-	sigBytes: List[U8]
-}
-
-fun ParseJwsToken(token: String, maxTokenBytes: I64) -> SplitJws ! JwtError {
-	if maxTokenBytes <= 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
-	}
-	if token.Len() > maxTokenBytes {
-		return .Err(JwtError.New(.LimitExceeded, "jwt: token exceeds maxTokenBytes limit (${maxTokenBytes})"))
-	}
-	let spans = try SplitCompactTokenSpans(token)
-	let rawTok = token.Bytes()
-	let n = rawTok.Len()
-	if spans.secondDot + 1 >= n {
-		return .Err(JwtError.New(.InvalidFormat, "jwt: missing signature segment"))
-	}
-	let rawHeader = try Base64UrlDecodeSliceStringStrict(rawTok[0..spans.firstDot])
-	let header = try ParseJwsHeaderJson(rawHeader)
-	let sigBytes = try Base64UrlDecodeSliceStrict(rawTok[spans.secondDot + 1..n])
-	.Ok(SplitJws{
-		token: token
-		firstDot: spans.firstDot
-		secondDot: spans.secondDot
-		rawHeader: rawHeader
-		header: header
-		sigBytes: sigBytes
-	})
-}
-
-/// Decodes only the JWS header of `token` without verifying its signature.
-///
-/// Enforces the default 16 KiB token size limit, strict Base64URL/JSON decoding,
-/// and rejects `"alg": "none"`, `"crit"`, and unsupported algorithms.
-pub fun DecodeJwsHeader(token: String) -> JwsHeader ! JwtError {
-	DecodeJwsHeaderWithLimits(token, 16_384)
-}
-
-/// Decodes only the JWS header of `token` with an explicit `maxTokenBytes` limit.
-pub fun DecodeJwsHeaderWithLimits(token: String, maxTokenBytes: I64) -> JwsHeader ! JwtError {
-	if maxTokenBytes <= 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
-	}
-	if token.Len() > maxTokenBytes {
-		return .Err(JwtError.New(.LimitExceeded, "jwt: token exceeds maxTokenBytes limit (${maxTokenBytes})"))
-	}
-	let spans = try SplitCompactTokenSpans(token)
-	let rawHeader = try Base64UrlDecodeSliceStringStrict(token.Bytes()[0..spans.firstDot])
-	ParseJwsHeaderJson(rawHeader)
-}
 
 fun SliceToArray32(src: Slice[U8]) -> Array[U8, 32] {
 	var out: Array[U8, 32] = Array.Zero()
@@ -364,6 +13,49 @@ fun SliceToArray32(src: Slice[U8]) -> Array[U8, 32] {
 		i += 1
 	}
 	out
+}
+
+fun AssembleSigningInput(headerB64: String, payloadBytes: Slice[U8], sigB64Cap: I64) -> List[U8] {
+	let hBytes = headerB64.Bytes()
+	let pLen = payloadBytes.Len()
+	let pB64Len = Base64UrlEncodedLen(pLen)
+	let signingEnd = hBytes.Len() + 1 + pB64Len
+	let buf = List[U8].WithCapacity(signingEnd + 1 + sigB64Cap)
+	buf.AppendSlice(hBytes)
+	buf.Push(b'.')
+	let alpha = B64URL_ALPHA
+	fixed (payloadBytes, buf, alpha) {
+		// SAFETY: `buf` has capacity `signingEnd + 1 + sigB64Cap >= signingEnd`; `alpha` has 64 bytes.
+		unsafe {
+			if pLen > 0 {
+				_ = Base64UrlEncodeRange(payloadBytes.AsPtr(), pLen, buf.AsPtr() + hBytes.Len() + 1, alpha.AsPtr())
+			}
+			buf.SetLen(signingEnd)
+		}
+	}
+	buf
+}
+
+fun BuildSigningInputForClaims(headerB64: String, claims: Claims, sigB64Cap: I64) -> List[U8] {
+	let payloadBuf = SerializeClaimsToBuf(claims)
+	match payloadBuf.heap {
+		.Some(h) => AssembleSigningInput(headerB64, h.AsSlice(), sigB64Cap)
+		.None => AssembleSigningInput(headerB64, payloadBuf.stack.AsSlice()[0..payloadBuf.len], sigB64Cap)
+	}
+}
+
+fun AppendSig64B64(buf: List[U8], sigArr: Array[U8, 64]) -> String {
+	let sigStart = buf.Len() + 1
+	buf.Push(b'.')
+	let alpha = B64URL_ALPHA
+	fixed (buf, alpha) {
+		// SAFETY: `buf` was allocated with `sigB64Cap >= 86` trailing bytes; `sigArr` has 64 bytes; `alpha` has 64 bytes.
+		unsafe {
+			let written = Base64UrlEncodeRange(sigArr.AsPtr(), 64, buf.AsPtr() + sigStart, alpha.AsPtr())
+			buf.SetLen(sigStart + written)
+		}
+	}
+	String.FromBytes(buf.AsSlice())
 }
 
 /// Reusable RFC 8037 Ed25519 (`EdDSA`) JWT signer caching the derived 32-byte public key
@@ -380,15 +72,15 @@ def Ed25519Signer {
 	/// Constructs a reusable `Ed25519Signer` from a 32-byte `seed32` slice and optional `kid`.
 	pub fun New(seed32: Slice[U8], kid: String) -> Ed25519Signer ! JwtError {
 		if seed32.Len() != 32 {
-			return .Err(JwtError.New(.InvalidKey, "jwt: EdDSA seed must be 32 bytes"))
+			return .Err(JwtErr(.InvalidKey, "jwt: EdDSA seed must be 32 bytes"))
 		}
 		if kid.Len() > 0 && !IsSafeJwsKid(kid) {
-			return .Err(JwtError.New(.InvalidInput, "jwt: invalid 'kid'"))
+			return .Err(JwtErr(.InvalidInput, "jwt: invalid 'kid'"))
 		}
 		let seedArr = SliceToArray32(seed32)
 		let pubArr = stdcrypto.Ed25519PublicKey(seedArr)
 		let header = JwsHeader{ alg: .EdDSA; typ: "JWT"; kid: kid }
-		let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
+		let headerB64 = EncodeJwsHeaderB64(header)
 		.Ok(Ed25519Signer{
 			seed: seedArr
 			pubKey: pubArr
@@ -416,16 +108,9 @@ def Ed25519Signer {
 
 	/// Signs `claims` with cached Ed25519 seed and public key via `Ed25519SignWithPublicKey`.
 	pub fun Sign(self, claims: Claims) -> String {
-		let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
-		let buf = List[U8].WithCapacity(self.headerB64.Len() + 1 + payloadB64.Len() + 1 + 86)
-		buf.AppendSlice(self.headerB64.Bytes())
-		buf.Push(b'.')
-		buf.AppendSlice(payloadB64.Bytes())
+		let buf = BuildSigningInputForClaims(self.headerB64, claims, 86)
 		let sigArr = stdcrypto.Ed25519SignWithPublicKey(self.seed, self.pubKey, buf.AsSlice())
-		let sigB64 = encoding.Base64UrlEncode(sigArr.AsSlice())
-		buf.Push(b'.')
-		buf.AppendSlice(sigB64.Bytes())
-		String.FromBytes(buf.AsSlice())
+		AppendSig64B64(buf, sigArr)
 	}
 
 	/// Securely zeroizes the cached private seed and public key bytes.
@@ -438,39 +123,32 @@ def Ed25519Signer {
 /// Signs `claims` with Ed25519 (`alg = "EdDSA"`) using a 32-byte `seed32` and optional `kid`.
 pub fun SignEdDsa(claims: Claims, seed32: List[U8], kid: String) -> String ! JwtError {
 	if seed32.Len() != 32 {
-		return .Err(JwtError.New(.InvalidKey, "jwt: EdDSA seed must be 32 bytes"))
+		return .Err(JwtErr(.InvalidKey, "jwt: EdDSA seed must be 32 bytes"))
 	}
 	if kid.Len() > 0 && !IsSafeJwsKid(kid) {
-		return .Err(JwtError.New(.InvalidInput, "jwt: invalid 'kid'"))
+		return .Err(JwtErr(.InvalidInput, "jwt: invalid 'kid'"))
 	}
 	let header = JwsHeader{ alg: .EdDSA; typ: "JWT"; kid: kid }
-	let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
-	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
-	let buf = List[U8].WithCapacity(headerB64.Len() + 1 + payloadB64.Len() + 1 + 86)
-	buf.AppendSlice(headerB64.Bytes())
-	buf.Push(b'.')
-	buf.AppendSlice(payloadB64.Bytes())
+	let headerB64 = EncodeJwsHeaderB64(header)
+	let buf = BuildSigningInputForClaims(headerB64, claims, 86)
 	let seedArr = SliceToArray32(seed32.AsSlice())
 	let sigArr = stdcrypto.Ed25519Sign(seedArr, buf.AsSlice())
 	stdcrypto.Zeroize(seedArr.AsSlice())
-	let sigB64 = encoding.Base64UrlEncode(sigArr.AsSlice())
-	buf.Push(b'.')
-	buf.AppendSlice(sigB64.Bytes())
-	.Ok(String.FromBytes(buf.AsSlice()))
+	.Ok(AppendSig64B64(buf, sigArr))
 }
 
 fun DerEcdsaP256ToRaw64(der: List[U8]) -> Array[U8, 64] ! JwtError {
 	let n = der.Len()
 	if n < 8 || der[0] != 0x30u8 {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA signature envelope"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: invalid DER ECDSA signature envelope"))
 	}
 	let seqLen = der[1] as I64
 	if 2 + seqLen != n || der[2] != 0x02u8 {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA sequence length"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: invalid DER ECDSA sequence length"))
 	}
 	var rLen = der[3] as I64
 	if rLen <= 0 || 4 + rLen >= n {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA r length"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: invalid DER ECDSA r length"))
 	}
 	var rStart: I64 = 4
 	let rEnd = rStart + rLen
@@ -479,22 +157,22 @@ fun DerEcdsaP256ToRaw64(der: List[U8]) -> Array[U8, 64] ! JwtError {
 		rLen = 32
 	}
 	if rLen > 32 {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: ECDSA r component exceeds 32 bytes"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: ECDSA r component exceeds 32 bytes"))
 	}
 	if rEnd + 2 > n || der[rEnd] != 0x02u8 {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA s tag"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: invalid DER ECDSA s tag"))
 	}
 	var sLen = der[rEnd + 1] as I64
 	var sStart = rEnd + 2
 	if sLen <= 0 || sStart + sLen != n {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: invalid DER ECDSA s length"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: invalid DER ECDSA s length"))
 	}
 	if sLen == 33 && der[sStart] == 0x00u8 {
 		sStart += 1
 		sLen = 32
 	}
 	if sLen > 32 {
-		return .Err(JwtError.New(.InvalidSignature, "jwt: ECDSA s component exceeds 32 bytes"))
+		return .Err(JwtErr(.InvalidSignature, "jwt: ECDSA s component exceeds 32 bytes"))
 	}
 	var out: Array[U8, 64] = Array.Zero()
 	let rDst = 32 - rLen
@@ -516,32 +194,25 @@ fun DerEcdsaP256ToRaw64(der: List[U8]) -> Array[U8, 64] ! JwtError {
 /// using a 32-byte NIST P-256 private scalar (RFC 6979 deterministic nonces) and optional `kid`.
 pub fun SignEs256(claims: Claims, privKey32: List[U8], kid: String) -> String ! JwtError {
 	if privKey32.Len() != 32 {
-		return .Err(JwtError.New(.InvalidKey, "jwt: ES256 private key must be 32 bytes"))
+		return .Err(JwtErr(.InvalidKey, "jwt: ES256 private key must be 32 bytes"))
 	}
 	if kid.Len() > 0 && !IsSafeJwsKid(kid) {
-		return .Err(JwtError.New(.InvalidInput, "jwt: invalid 'kid'"))
+		return .Err(JwtErr(.InvalidInput, "jwt: invalid 'kid'"))
 	}
 	let header = JwsHeader{ alg: .ES256; typ: "JWT"; kid: kid }
-	let headerB64 = Base64UrlEncode(SerializeJwsHeader(header))
-	let payloadB64 = Base64UrlEncode(SerializeClaims(claims))
-	let buf = List[U8].WithCapacity(headerB64.Len() + 1 + payloadB64.Len() + 1 + 86)
-	buf.AppendSlice(headerB64.Bytes())
-	buf.Push(b'.')
-	buf.AppendSlice(payloadB64.Bytes())
+	let headerB64 = EncodeJwsHeaderB64(header)
+	let buf = BuildSigningInputForClaims(headerB64, claims, 86)
 	let keyArr = SliceToArray32(privKey32.AsSlice())
 	let derSig = match stdcrypto.EcdsaP256SignSha256(keyArr.AsSlice(), buf.AsSlice()) {
 		.Ok(sig) => sig
 		.Err(_) => {
 			stdcrypto.Zeroize(keyArr.AsSlice())
-			return .Err(JwtError.New(.InvalidKey, "jwt: ES256 private key scalar is out of range"))
+			return .Err(JwtErr(.InvalidKey, "jwt: ES256 private key scalar is out of range"))
 		}
 	}
 	stdcrypto.Zeroize(keyArr.AsSlice())
 	let rawSig = try DerEcdsaP256ToRaw64(derSig)
-	let sigB64 = encoding.Base64UrlEncode(rawSig.AsSlice())
-	buf.Push(b'.')
-	buf.AppendSlice(sigB64.Bytes())
-	.Ok(String.FromBytes(buf.AsSlice()))
+	.Ok(AppendSig64B64(buf, rawSig))
 }
 
 fun ToLegacyHmacAlg(alg: JwsAlg) -> Alg {
@@ -565,30 +236,30 @@ fun VerifyKeyMatchesAlg(key: VerifyKey, alg: JwsAlg) -> Bool {
 fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) -> Unit ! JwtError {
 	let alg = split.header.alg
 	if !VerifyKeyMatchesAlg(key, alg) {
-		return .Err(JwtError.New(.InvalidKey, "jwt: key type does not match algorithm '${alg.ToString()}'"))
+		return .Err(JwtErr(.InvalidKey, "jwt: key type does not match algorithm '${alg.ToString()}'"))
 	}
 	let msgSlice = split.token.Bytes()[0..split.secondDot]
 	match key {
 		.Hmac(secret) => {
 			if opts.minKeyBytes < 0 {
-				return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
+				return .Err(JwtErr(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
 			}
 			if secret.Len() < opts.minKeyBytes {
-				return .Err(JwtError.New(
+				return .Err(JwtErr(
 					.InvalidKey,
 					"jwt: HMAC key too short for ${alg.ToString()}: got ${secret.Len()} bytes, minimum ${opts.minKeyBytes} bytes",
 				))
 			}
 			if !HmacVerifyConstantTime(ToLegacyHmacAlg(alg), secret.AsSlice(), msgSlice, split.sigBytes.AsSlice()) {
-				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+				return .Err(JwtErr(.InvalidSignature, "jwt: signature verification failed"))
 			}
 		}
 		.Ed25519Pub(pubBytes) => {
 			if pubBytes.Len() != 32 {
-				return .Err(JwtError.New(.InvalidKey, "jwt: Ed25519 public key must be 32 bytes"))
+				return .Err(JwtErr(.InvalidKey, "jwt: Ed25519 public key must be 32 bytes"))
 			}
 			if split.sigBytes.Len() != 64 {
-				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+				return .Err(JwtErr(.InvalidSignature, "jwt: signature verification failed"))
 			}
 			let pubArr = SliceToArray32(pubBytes.AsSlice())
 			var sigArr = Array[U8, 64].Zero()
@@ -598,20 +269,20 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 				si += 1
 			}
 			if !stdcrypto.Ed25519Verify(pubArr, msgSlice, sigArr) {
-				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+				return .Err(JwtErr(.InvalidSignature, "jwt: signature verification failed"))
 			}
 		}
 		.EcdsaP256Pub(pubKey) => {
 			if pubKey.Len() != 65 || pubKey[0] != 0x04 as U8 {
-				return .Err(JwtError.New(.InvalidKey, "jwt: ECDSA P-256 public key must be a 65-byte uncompressed point"))
+				return .Err(JwtErr(.InvalidKey, "jwt: ECDSA P-256 public key must be a 65-byte uncompressed point"))
 			}
 			if split.sigBytes.Len() != 64 {
-				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+				return .Err(JwtErr(.InvalidSignature, "jwt: signature verification failed"))
 			}
 			let digest = stdcrypto.Sha256(msgSlice)
 			let sigSlice = split.sigBytes.AsSlice()
 			if !stdcrypto.EcdsaP256VerifyRaw(pubKey.AsSlice(), digest.AsSlice(), sigSlice[0..32], sigSlice[32..64]) {
-				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+				return .Err(JwtErr(.InvalidSignature, "jwt: signature verification failed"))
 			}
 		}
 		.RsaPub(pubKey) => {
@@ -635,7 +306,7 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 				_ => false
 			}
 			if !ok {
-				return .Err(JwtError.New(.InvalidSignature, "jwt: signature verification failed"))
+				return .Err(JwtErr(.InvalidSignature, "jwt: signature verification failed"))
 			}
 		}
 	}
@@ -645,7 +316,7 @@ fun VerifyJwsSignature(split: SplitJws, key: VerifyKey, opts: JwsVerifyOptions) 
 fun ValidateJwsClaims(parsed: ParsedClaims, opts: JwsVerifyOptions) -> Unit ! JwtError {
 	let claims = parsed.claims
 	if opts.leewaySec < 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: leewaySec must be non-negative"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: leewaySec must be non-negative"))
 	}
 	if opts.validateTime {
 		let now = if opts.nowUnixSec < 0 {
@@ -655,23 +326,23 @@ fun ValidateJwsClaims(parsed: ParsedClaims, opts: JwsVerifyOptions) -> Unit ! Jw
 		}
 		if parsed.hasExp || claims.exp != 0 {
 			if claims.exp <= I64_MAX_VAL - opts.leewaySec && now >= claims.exp + opts.leewaySec {
-				return .Err(JwtError.New(.Expired, "jwt: token has expired (exp)"))
+				return .Err(JwtErr(.Expired, "jwt: token has expired (exp)"))
 			}
 		}
 		if parsed.hasNbf || claims.nbf != 0 {
 			if now <= I64_MAX_VAL - opts.leewaySec && now + opts.leewaySec < claims.nbf {
-				return .Err(JwtError.New(.NotBefore, "jwt: token is not valid yet (nbf)"))
+				return .Err(JwtErr(.NotBefore, "jwt: token is not valid yet (nbf)"))
 			}
 		}
 	}
 	if opts.issuer.Len() > 0 && claims.iss != opts.issuer {
-		return .Err(JwtError.New(.InvalidClaims, "jwt: invalid issuer (iss)"))
+		return .Err(JwtErr(.InvalidClaims, "jwt: invalid issuer (iss)"))
 	}
 	if opts.subject.Len() > 0 && claims.sub != opts.subject {
-		return .Err(JwtError.New(.InvalidClaims, "jwt: invalid subject (sub)"))
+		return .Err(JwtErr(.InvalidClaims, "jwt: invalid subject (sub)"))
 	}
 	if opts.audience.Len() > 0 && !claims.HasAudience(opts.audience) {
-		return .Err(JwtError.New(.InvalidClaims, "jwt: invalid audience (aud)"))
+		return .Err(JwtErr(.InvalidClaims, "jwt: invalid audience (aud)"))
 	}
 	.Ok(.())
 }
@@ -707,20 +378,20 @@ pub fun VerifyWithKey(
 	opts: JwsVerifyOptions,
 ) -> JwsDecodedToken ! JwtError {
 	if allowedAlgs.Len() == 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
 	}
 	if opts.leewaySec < 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: leewaySec must be non-negative"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: leewaySec must be non-negative"))
 	}
 	if opts.minKeyBytes < 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
 	}
 	if opts.maxTokenBytes <= 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
 	}
 	let split = try ParseJwsToken(token, opts.maxTokenBytes)
 	if !JwsAlgInList(split.header.alg, allowedAlgs) {
-		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: algorithm '${split.header.alg.ToString()}' is not in allowedAlgs"))
+		return .Err(JwtErr(.InvalidAlgorithm, "jwt: algorithm '${split.header.alg.ToString()}' is not in allowedAlgs"))
 	}
 	VerifyJwsParsed(split, key, opts)
 }
@@ -736,34 +407,34 @@ pub fun VerifyWithJwks(
 	opts: JwsVerifyOptions,
 ) -> JwsDecodedToken ! JwtError {
 	if allowedAlgs.Len() == 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: allowedAlgs must not be empty"))
 	}
 	if opts.leewaySec < 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: leewaySec must be non-negative"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: leewaySec must be non-negative"))
 	}
 	if opts.minKeyBytes < 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: minKeyBytes must be non-negative"))
 	}
 	if opts.maxTokenBytes <= 0 {
-		return .Err(JwtError.New(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
+		return .Err(JwtErr(.InvalidConfig, "jwt: maxTokenBytes must be positive"))
 	}
 	let split = try ParseJwsToken(token, opts.maxTokenBytes)
 	if !JwsAlgInList(split.header.alg, allowedAlgs) {
-		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: algorithm '${split.header.alg.ToString()}' is not in allowedAlgs"))
+		return .Err(JwtErr(.InvalidAlgorithm, "jwt: algorithm '${split.header.alg.ToString()}' is not in allowedAlgs"))
 	}
 	if split.header.kid.Len() == 0 {
-		return .Err(JwtError.New(.InvalidInput, "jwt: token header is missing required 'kid' for JWKS lookup"))
+		return .Err(JwtErr(.InvalidInput, "jwt: token header is missing required 'kid' for JWKS lookup"))
 	}
 	if !IsSafeJwsKid(split.header.kid) {
-		return .Err(JwtError.New(.InvalidInput, "jwt: token header 'kid' is invalid"))
+		return .Err(JwtErr(.InvalidInput, "jwt: token header 'kid' is invalid"))
 	}
 	let jwk = match jwks.FindByKid(split.header.kid) {
 		.Some(k) => k
-		.None => return .Err(JwtError.New(.InvalidKey, "jwt: unknown 'kid' not found in JWKS"))
+		.None => return .Err(JwtErr(.InvalidKey, "jwt: unknown 'kid' not found in JWKS"))
 	}
 	let algName = split.header.alg.ToString()
 	if jwk.alg.Len() > 0 && jwk.alg != algName {
-		return .Err(JwtError.New(.InvalidAlgorithm, "jwt: JWK 'alg' (${jwk.alg}) conflicts with token alg '${algName}'"))
+		return .Err(JwtErr(.InvalidAlgorithm, "jwt: JWK 'alg' (${jwk.alg}) conflicts with token alg '${algName}'"))
 	}
 	VerifyJwsParsed(split, jwk.key, opts)
 }

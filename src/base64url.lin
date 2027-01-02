@@ -1,0 +1,268 @@
+//! Strict unpadded RFC 4648 §5 Base64URL encoding and decoding helpers.
+
+import std.encoding
+
+const B64URL_ALPHA: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+// Single-pass RFC 4648 §5 Base64URL decode table in .rodata: 0..63 = valid 6-bit value, 255 = invalid, 254 = '=' padding.
+const B64URL_DEC: Slice[U8] = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x3e\xff\xff\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\xff\xff\xff\xfe\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\xff\xff\xff\xff\x3f\xff\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+
+/// Returns the unpadded Base64URL byte length for `rawLen` input bytes.
+@Inline
+fun Base64UrlEncodedLen(rawLen: I64) -> I64 {
+	let full = rawLen / 3
+	let rem = rawLen - full * 3
+	full * 4 + (if rem == 0 {
+		0
+	} else if rem == 1 {
+		2
+	} else {
+		3
+	})
+}
+
+/// Encodes `count` bytes from `sp` as unpadded Base64URL into `dp` using 64-byte alphabet `ap`.
+@Inline(false)
+@NoGC
+// SAFETY: Caller guarantees `sp` is valid for `count` readable bytes, `dp` is valid for
+// `Base64UrlEncodedLen(count)` writable bytes, and `ap` points to 64 readable alphabet bytes.
+@Unsafe
+fun Base64UrlEncodeRange(sp: *U8, count: I64, dp: *U8, ap: *U8) -> I64 {
+	var p = sp
+	var o = dp
+	var rem = count
+	for rem >= 3 {
+		let trip = ((p[0] as I64) << 16) | ((p[1] as I64) << 8) | (p[2] as I64)
+		o[0] = ap[(trip >> 18) & 63]
+		o[1] = ap[(trip >> 12) & 63]
+		o[2] = ap[(trip >> 6) & 63]
+		o[3] = ap[trip & 63]
+		p = p + 3
+		o = o + 4
+		rem -= 3
+	}
+	var written = (count - rem) / 3 * 4
+	if rem == 1 {
+		let trip = (p[0] as I64) << 16
+		o[0] = ap[(trip >> 18) & 63]
+		o[1] = ap[(trip >> 12) & 63]
+		written += 2
+	} else if rem == 2 {
+		let trip = ((p[0] as I64) << 16) | ((p[1] as I64) << 8)
+		o[0] = ap[(trip >> 18) & 63]
+		o[1] = ap[(trip >> 12) & 63]
+		o[2] = ap[(trip >> 6) & 63]
+		written += 3
+	}
+	written
+}
+
+/// Decodes `full + rem` Base64URL bytes from `sp` into `dp` using 256-byte table `tp`.
+/// Returns `0` on success, `1` on invalid character, `2` on `=` padding, `3` on non-zero trailing bits.
+@Inline(false)
+@NoGC
+// SAFETY: Caller guarantees `sp` has `full + rem` readable bytes (`full >= 0`, `full % 4 == 0`,
+// `rem` in `{0, 2, 3}`), `dp` has space for `(full / 4) * 3 + (if rem == 2 { 1 } else if rem == 3 { 2 } else { 0 })`
+// writable bytes, and `tp` points to the 256-byte `B64URL_DEC` table.
+@Unsafe
+fun Base64UrlDecodeRange(sp: *U8, full: I64, rem: I64, dp: *U8, tp: *U8) -> I64 {
+	var p = sp
+	var o = dp
+	var left = full
+	var bad: U8 = 0u8
+	for left >= 4 {
+		let v0 = tp[p[0] as I64]
+		let v1 = tp[p[1] as I64]
+		let v2 = tp[p[2] as I64]
+		let v3 = tp[p[3] as I64]
+		bad = bad | (v0 | v1 | (v2 | v3))
+		o[0] = (v0 << 2u8) | (v1 >> 4u8)
+		o[1] = (v1 << 4u8) | (v2 >> 2u8)
+		o[2] = (v2 << 6u8) | v3
+		p = p + 4
+		o = o + 3
+		left -= 4
+	}
+	if (bad & 0xC0u8) != 0u8 {
+		var i: I64 = 0
+		for i < full {
+			let v = tp[sp[i] as I64]
+			if (v & 0xC0u8) != 0u8 {
+				return if v == 254u8 { 2 } else { 1 }
+			}
+			i += 1
+		}
+		return 1
+	}
+	if rem == 2 {
+		let v0 = tp[p[0] as I64]
+		let v1 = tp[p[1] as I64]
+		if ((v0 | v1) & 0xC0u8) != 0u8 {
+			return if v0 == 254u8 || v1 == 254u8 { 2 } else { 1 }
+		}
+		if (v1 & 0x0Fu8) != 0u8 {
+			return 3
+		}
+		o[0] = (v0 << 2u8) | (v1 >> 4u8)
+	} else if rem == 3 {
+		let v0 = tp[p[0] as I64]
+		let v1 = tp[p[1] as I64]
+		let v2 = tp[p[2] as I64]
+		if ((v0 | v1 | v2) & 0xC0u8) != 0u8 {
+			return if v0 == 254u8 || v1 == 254u8 || v2 == 254u8 {
+				2
+			} else {
+				1
+			}
+		}
+		if (v2 & 0x03u8) != 0u8 {
+			return 3
+		}
+		o[0] = (v0 << 2u8) | (v1 >> 4u8)
+		o[1] = (v1 << 4u8) | (v2 >> 2u8)
+	}
+	0
+}
+
+@Cold
+fun Base64UrlDecodeRem1Error(raw: Slice[U8]) -> JwtError {
+	var k: I64 = 0
+	let n = raw.Len()
+	for k < n {
+		if raw[k] == b'=' {
+			return JwtError.New(.InvalidFormat, "jwt: invalid base64url padding")
+		}
+		k += 1
+	}
+	JwtError.New(.InvalidFormat, "jwt: invalid base64url length")
+}
+
+@Cold
+fun Base64UrlDecodeCodeError(errCode: I64) -> JwtError {
+	if errCode == 2 {
+		return JwtError.New(.InvalidFormat, "jwt: invalid base64url padding")
+	}
+	if errCode == 3 {
+		return JwtError.New(.InvalidFormat, "jwt: non-canonical base64url trailing bits")
+	}
+	JwtError.New(.InvalidFormat, "jwt: invalid base64url character")
+}
+
+fun Base64UrlEncodeSliceFast(data: Slice[U8]) -> String {
+	let n = data.Len()
+	if n == 0 {
+		return ""
+	}
+	let outLen = Base64UrlEncodedLen(n)
+	if outLen <= 2048 {
+		let stackBuf: Array[U8, 2048] = Array.Zero()
+		let alpha = B64URL_ALPHA
+		var written: I64 = 0
+		fixed (data, alpha) {
+			// SAFETY: `outLen <= 2048 == stackBuf.Len()`; `n == data.Len()`; `alpha` has 64 bytes.
+			unsafe {
+				written = Base64UrlEncodeRange(data.AsPtr(), n, stackBuf.AsPtr(), alpha.AsPtr())
+			}
+		}
+		return String.FromBytes(stackBuf.AsSlice()[0..written])
+	}
+	encoding.Base64UrlEncode(data)
+}
+
+/// Encodes raw `data` bytes as unpadded RFC 4648 §5 URL-safe Base64 (`-` and `_`).
+pub fun Base64UrlEncodeBytes(data: List[U8]) -> String {
+	Base64UrlEncodeSliceFast(data.AsSlice())
+}
+
+/// Encodes `s` as unpadded RFC 4648 §5 URL-safe Base64 (`-` and `_`).
+pub fun Base64UrlEncode(s: String) -> String {
+	Base64UrlEncodeSliceFast(s.Bytes())
+}
+
+/// Single-pass strict RFC 4648 §5 Base64URL decoder over a byte slice (rejecting padding,
+/// whitespace, non-Base64URL characters, invalid lengths, and non-zero trailing bits).
+fun Base64UrlDecodeSliceStrict(raw: Slice[U8]) -> List[U8] ! JwtError {
+	let n = raw.Len()
+	if n == 0 {
+		return .Ok(List[U8].New())
+	}
+	let rem = n & 3
+	if rem == 1 {
+		return .Err(Base64UrlDecodeRem1Error(raw))
+	}
+	let outLen = n / 4 * 3 + (if rem == 2 {
+		1
+	} else if rem == 3 {
+		2
+	} else {
+		0
+	})
+	let out = List[U8].WithCapacity(outLen)
+	let full = n - rem
+	let tbl = B64URL_DEC
+	var errCode: I64 = 0
+	fixed (raw, out, tbl) {
+		// SAFETY: `out` has capacity `outLen`; `full + rem == n == raw.Len()`; `tbl` is 256-byte `B64URL_DEC`.
+		unsafe {
+			errCode = Base64UrlDecodeRange(raw.AsPtr(), full, rem, out.AsPtr(), tbl.AsPtr())
+			if errCode == 0 {
+				out.SetLen(outLen)
+			}
+		}
+	}
+	if errCode != 0 {
+		return .Err(Base64UrlDecodeCodeError(errCode))
+	}
+	.Ok(out)
+}
+
+/// Strictly decodes an unpadded Base64URL byte slice into a `String`, using a 512-byte stack
+/// buffer to avoid intermediate `List[U8]` heap allocations for typical headers and payloads.
+fun Base64UrlDecodeSliceStringStrict(raw: Slice[U8]) -> String ! JwtError {
+	let n = raw.Len()
+	if n == 0 {
+		return .Ok("")
+	}
+	let rem = n & 3
+	if rem == 1 {
+		return .Err(Base64UrlDecodeRem1Error(raw))
+	}
+	let outLen = n / 4 * 3 + (if rem == 2 {
+		1
+	} else if rem == 3 {
+		2
+	} else {
+		0
+	})
+	let full = n - rem
+	if outLen <= 512 {
+		let stackBuf: Array[U8, 512] = Array.Zero()
+		let tbl = B64URL_DEC
+		var errCode: I64 = 0
+		fixed (raw, tbl) {
+			// SAFETY: `outLen <= 512 == stackBuf.Len()`; `full + rem == raw.Len()`; `tbl` is 256-byte `B64URL_DEC`.
+			unsafe {
+				errCode = Base64UrlDecodeRange(raw.AsPtr(), full, rem, stackBuf.AsPtr(), tbl.AsPtr())
+			}
+		}
+		if errCode != 0 {
+			return .Err(Base64UrlDecodeCodeError(errCode))
+		}
+		return .Ok(String.FromBytes(stackBuf.AsSlice()[0..outLen]))
+	}
+	let bytes = try Base64UrlDecodeSliceStrict(raw)
+	.Ok(String.FromBytes(bytes.AsSlice()))
+}
+
+/// Strictly decodes an unpadded RFC 4648 §5 Base64URL string into raw bytes,
+/// rejecting padding (`=`), standard Base64 (`+`, `/`), whitespace (stricter than
+/// `std.encoding.Base64UrlDecode`, which ignores ASCII whitespace), invalid lengths,
+/// and non-canonical non-zero trailing bits.
+pub fun Base64UrlDecodeBytes(s: String) -> List[U8] ! JwtError {
+	Base64UrlDecodeSliceStrict(s.Bytes())
+}
+
+/// Strictly decodes an unpadded RFC 4648 §5 Base64URL string into a `String`.
+pub fun Base64UrlDecode(s: String) -> String ! JwtError {
+	Base64UrlDecodeSliceStringStrict(s.Bytes())
+}

@@ -259,27 +259,42 @@ fun ParseJwkValue(value: json.Value) -> Jwk ! JwtError {
 			}
 			try ValidateJwkKeyOps(entries)
 
-			var crv = ""
-			var key: VerifyKey = .Hmac([])
 			if kty == "OKP" {
-				crv = try JwkRequiredString(entries, "crv")
-				key = try ParseJwkOkp(entries, crv)
-			} else if kty == "EC" {
-				crv = try JwkRequiredString(entries, "crv")
-				key = try ParseJwkEc(entries, crv)
-			} else if kty == "RSA" {
-				key = try ParseJwkRsa(entries)
-			} else {
-				return .Err(JwtError.New(.InvalidKey, "jwt: unsupported JWK kty '${kty}' (expected OKP, EC, or RSA)"))
+				let crv = try JwkRequiredString(entries, "crv")
+				let key = try ParseJwkOkp(entries, crv)
+				return .Ok(Jwk{
+					kty: kty
+					kid: kid
+					alg: alg
+					keyUse: keyUse
+					crv: crv
+					key: key
+				})
 			}
-			.Ok(Jwk{
-				kty: kty
-				kid: kid
-				alg: alg
-				keyUse: keyUse
-				crv: crv
-				key: key
-			})
+			if kty == "EC" {
+				let crv = try JwkRequiredString(entries, "crv")
+				let key = try ParseJwkEc(entries, crv)
+				return .Ok(Jwk{
+					kty: kty
+					kid: kid
+					alg: alg
+					keyUse: keyUse
+					crv: crv
+					key: key
+				})
+			}
+			if kty == "RSA" {
+				let key = try ParseJwkRsa(entries)
+				return .Ok(Jwk{
+					kty: kty
+					kid: kid
+					alg: alg
+					keyUse: keyUse
+					crv: ""
+					key: key
+				})
+			}
+			.Err(JwtError.New(.InvalidKey, "jwt: unsupported JWK kty '${kty}' (expected OKP, EC, or RSA)"))
 		}
 		_ => .Err(JwtError.New(.InvalidFormat, "jwt: JWK entry must be a JSON object"))
 	}
@@ -300,6 +315,9 @@ pub fun ParseJwkSetWithLimits(jsonStr: String, limits: JwsLimits) -> JwkSet ! Jw
 	}
 	if jsonStr.Len() > limits.maxJwksBytes {
 		return .Err(JwtError.New(.LimitExceeded, "jwt: JWKS exceeds maxJwksBytes limit (${limits.maxJwksBytes})"))
+	}
+	if let .Some(fast) = TryFastParseJwkSet(jsonStr, limits) {
+		return .Ok(fast)
 	}
 	let root = try ParseJsonStrict(jsonStr)
 	let entries = match root {

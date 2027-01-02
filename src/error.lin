@@ -97,3 +97,8 @@ def JwtError: Eq, ToString {
 		self.kind.ToString() + ": " + self.message
 	}
 }
+
+@Cold
+fun JwtErr(kind: JwtErrorKind, message: String) -> JwtError {
+	JwtError.New(kind, message)
+}

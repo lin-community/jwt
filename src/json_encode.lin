@@ -1,0 +1,374 @@
+//! Header and Claims deterministic JSON serialization with stack-backed buffering.
+
+import std.json
+
+const HDR_JSON_HS256: String = #"{"alg":"HS256","typ":"JWT"}"#
+const HDR_JSON_HS384: String = #"{"alg":"HS384","typ":"JWT"}"#
+const HDR_JSON_HS512: String = #"{"alg":"HS512","typ":"JWT"}"#
+const HDR_JSON_EDDSA: String = #"{"alg":"EdDSA","typ":"JWT"}"#
+const HDR_JSON_ES256: String = #"{"alg":"ES256","typ":"JWT"}"#
+
+const HDR_B64_HS256: String = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+const HDR_B64_HS384: String = "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9"
+const HDR_B64_HS512: String = "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9"
+const HDR_B64_EDDSA: String = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9"
+const HDR_B64_ES256: String = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9"
+
+struct SmallByteBuf {
+	stack: Array[U8, 512] = Array.Zero()
+	len: I64 = 0
+	heap: ?List[U8] = .None
+	first: Bool = true
+}
+
+def SmallByteBuf {
+	fun Promote(var self, needed: I64) -> List[U8] {
+		let cap = if needed > 1024 { needed } else { 1024 }
+		let h = List[U8].WithCapacity(cap)
+		h.AppendSlice(self.stack.AsSlice()[0..self.len])
+		self.heap = .Some(h)
+		h
+	}
+
+	fun WriteByte(var self, b: U8) {
+		match self.heap {
+			.Some(h) => h.Push(b)
+			.None => {
+				if self.len < 512 {
+					self.stack[self.len] = b
+					self.len += 1
+				} else {
+					let h = self.Promote(self.len + 1)
+					h.Push(b)
+				}
+			}
+		}
+	}
+
+	fun WriteSlice(var self, src: Slice[U8]) {
+		let n = src.Len()
+		if n == 0 {
+			return
+		}
+		match self.heap {
+			.Some(h) => h.AppendSlice(src)
+			.None => {
+				if self.len + n <= 512 {
+					var i: I64 = 0
+					let base = self.len
+					for i < n {
+						self.stack[base + i] = src[i]
+						i += 1
+					}
+					self.len = base + n
+				} else {
+					let h = self.Promote(self.len + n)
+					h.AppendSlice(src)
+				}
+			}
+		}
+	}
+
+	fun WriteStr(var self, s: String) {
+		self.WriteSlice(s.Bytes())
+	}
+
+	fun WriteSep(var self) {
+		if self.first {
+			self.first = false
+		} else {
+			self.WriteByte(b',')
+		}
+	}
+
+	fun WriteI64(var self, val: I64) {
+		if val == 0 {
+			self.WriteByte(b'0')
+			return
+		}
+		var digits: Array[U8, 24] = Array.Zero()
+		var pos: I64 = 24
+		var v = val
+		var neg = false
+		if v < 0 {
+			neg = true
+			let q = v / 10
+			let r = -(v - q * 10)
+			pos -= 1
+			digits[pos] = (b'0' as I64 + r) as U8
+			v = -q
+		}
+		for v > 0 {
+			let q = v / 10
+			let r = v - q * 10
+			pos -= 1
+			digits[pos] = (b'0' as I64 + r) as U8
+			v = q
+		}
+		if neg {
+			pos -= 1
+			digits[pos] = b'-'
+		}
+		self.WriteSlice(digits.AsSlice()[pos..24])
+	}
+
+	fun WriteJsonString(var self, s: String) {
+		let raw = s.Bytes()
+		let n = raw.Len()
+		var needsEscape = false
+		var i: I64 = 0
+		for i < n {
+			let b = raw[i]
+			if b < 0x20u8 || b == b'"' || b == b'\\' {
+				needsEscape = true
+				break
+			}
+			i += 1
+		}
+		if !needsEscape {
+			self.WriteByte(b'"')
+			self.WriteSlice(raw)
+			self.WriteByte(b'"')
+			return
+		}
+		self.WriteStr(json.Value.Str(s).Stringify())
+	}
+
+	fun WriteJsonValue(var self, v: json.Value) {
+		match v {
+			.Null => self.WriteStr("null")
+			.Bool(b) => self.WriteStr(if b { "true" } else { "false" })
+			.Int(n) => self.WriteI64(n)
+			.Str(s) => self.WriteJsonString(s)
+			_ => self.WriteStr(v.StringifyWith(json.StringifyConfig{ sortKeys: true }))
+		}
+	}
+
+	fun WriteExtraEntry(var self, k: String, v: json.Value) {
+		self.WriteSep()
+		self.WriteJsonString(k)
+		self.WriteByte(b':')
+		self.WriteJsonValue(v)
+	}
+}
+
+fun SerializeHeaderFields(algName: String, typ: String, kid: String) -> String {
+	// Lexicographical key order: "alg", "kid" (optional), "typ" (optional).
+	let sb = StringBuilder.WithCapacity(32 + algName.Len() + kid.Len() + typ.Len())
+	sb.Append(#"{"alg":""#)
+	sb.Append(algName)
+	sb.AppendByte(b'"')
+	if kid.Len() > 0 {
+		sb.Append(#","kid":"#)
+		AppendJsonString(sb, kid)
+	}
+	if typ.Len() > 0 {
+		sb.Append(#","typ":"#)
+		AppendJsonString(sb, typ)
+	}
+	sb.AppendByte(b'}')
+	sb.Build()
+}
+
+fun SerializeHeader(header: Header) -> String {
+	SerializeHeaderFields(header.alg.ToString(), header.typ, header.kid)
+}
+
+fun EncodeHeaderB64(header: Header) -> String {
+	if header.typ == "JWT" && header.kid.Len() == 0 {
+		return match header.alg {
+			.HS256 => HDR_B64_HS256
+			.HS384 => HDR_B64_HS384
+			.HS512 => HDR_B64_HS512
+		}
+	}
+	Base64UrlEncode(SerializeHeader(header))
+}
+
+fun IsShadowedRegisteredClaim(claims: Claims, k: String) -> Bool {
+	if k.Len() != 3 {
+		return false
+	}
+	if k == "iss" {
+		return claims.iss.Len() > 0
+	}
+	if k == "sub" {
+		return claims.sub.Len() > 0
+	}
+	if k == "aud" {
+		return claims.aud.Len() > 0
+	}
+	if k == "exp" {
+		return claims.exp != 0
+	}
+	if k == "nbf" {
+		return claims.nbf != 0
+	}
+	if k == "iat" {
+		return claims.iat != 0
+	}
+	if k == "jti" {
+		return claims.jti.Len() > 0
+	}
+	false
+}
+
+fun WriteRegisteredAud(var buf: SmallByteBuf, aud: List[String]) {
+	buf.WriteSep()
+	if aud.Len() == 1 {
+		buf.WriteStr(#""aud":"#)
+		buf.WriteJsonString(aud[0])
+		return
+	}
+	buf.WriteStr(#""aud":["#)
+	var i: I64 = 0
+	for i < aud.Len() {
+		if i > 0 {
+			buf.WriteByte(b',')
+		}
+		buf.WriteJsonString(aud[i])
+		i += 1
+	}
+	buf.WriteByte(b']')
+}
+
+fun WriteRegisteredClaimBySlot(var buf: SmallByteBuf, claims: Claims, slot: I64) {
+	if slot == 0 {
+		if claims.aud.Len() > 0 {
+			WriteRegisteredAud(var buf, claims.aud)
+		}
+	} else if slot == 1 {
+		if claims.exp != 0 {
+			buf.WriteSep()
+			buf.WriteStr(#""exp":"#)
+			buf.WriteI64(claims.exp)
+		}
+	} else if slot == 2 {
+		if claims.iat != 0 {
+			buf.WriteSep()
+			buf.WriteStr(#""iat":"#)
+			buf.WriteI64(claims.iat)
+		}
+	} else if slot == 3 {
+		if claims.iss.Len() > 0 {
+			buf.WriteSep()
+			buf.WriteStr(#""iss":"#)
+			buf.WriteJsonString(claims.iss)
+		}
+	} else if slot == 4 {
+		if claims.jti.Len() > 0 {
+			buf.WriteSep()
+			buf.WriteStr(#""jti":"#)
+			buf.WriteJsonString(claims.jti)
+		}
+	} else if slot == 5 {
+		if claims.nbf != 0 {
+			buf.WriteSep()
+			buf.WriteStr(#""nbf":"#)
+			buf.WriteI64(claims.nbf)
+		}
+	} else if slot == 6 {
+		if claims.sub.Len() > 0 {
+			buf.WriteSep()
+			buf.WriteStr(#""sub":"#)
+			buf.WriteJsonString(claims.sub)
+		}
+	}
+}
+
+const REG_CLAIM_KEYS: Slice[String] = ["aud", "exp", "iat", "iss", "jti", "nbf", "sub"]
+
+fun SerializeClaimsToBuf(claims: Claims) -> SmallByteBuf {
+	var buf = SmallByteBuf{}
+	buf.WriteByte(b'{')
+	let extraLen = claims.extra.Len()
+	if extraLen == 0 {
+		var slot: I64 = 0
+		for slot < 7 {
+			WriteRegisteredClaimBySlot(var buf, claims, slot)
+			slot += 1
+		}
+		buf.WriteByte(b'}')
+		return buf
+	}
+
+	if extraLen <= 16 {
+		var exKeys: Array[String, 16] = [
+			"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+		]
+		var exVals: Array[json.Value, 16] = [
+			.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null,
+			.Null, .Null, .Null, .Null,
+		]
+		var exCount: I64 = 0
+		for k, v in claims.extra {
+			if IsShadowedRegisteredClaim(claims, k) {
+				continue
+			}
+			var j = exCount
+			for j > 0 && k < exKeys[j - 1] {
+				exKeys[j] = exKeys[j - 1]
+				exVals[j] = exVals[j - 1]
+				j -= 1
+			}
+			exKeys[j] = k
+			exVals[j] = v
+			exCount += 1
+		}
+		var exIdx: I64 = 0
+		var slot: I64 = 0
+		for slot < 7 {
+			let regKey = REG_CLAIM_KEYS[slot]
+			for exIdx < exCount && exKeys[exIdx] < regKey {
+				buf.WriteExtraEntry(exKeys[exIdx], exVals[exIdx])
+				exIdx += 1
+			}
+			WriteRegisteredClaimBySlot(var buf, claims, slot)
+			slot += 1
+		}
+		for exIdx < exCount {
+			buf.WriteExtraEntry(exKeys[exIdx], exVals[exIdx])
+			exIdx += 1
+		}
+		buf.WriteByte(b'}')
+		return buf
+	}
+
+	let exKeys = List[String].WithCapacity(extraLen)
+	for k, _ in claims.extra {
+		if !IsShadowedRegisteredClaim(claims, k) {
+			exKeys.Push(k)
+		}
+	}
+	exKeys.Sort()
+	let exCount = exKeys.Len()
+	var exIdx: I64 = 0
+	var slot: I64 = 0
+	for slot < 7 {
+		let regKey = REG_CLAIM_KEYS[slot]
+		for exIdx < exCount && exKeys[exIdx] < regKey {
+			if let .Some(v) = claims.extra.Get(exKeys[exIdx]) {
+				buf.WriteExtraEntry(exKeys[exIdx], v)
+			}
+			exIdx += 1
+		}
+		WriteRegisteredClaimBySlot(var buf, claims, slot)
+		slot += 1
+	}
+	for exIdx < exCount {
+		if let .Some(v) = claims.extra.Get(exKeys[exIdx]) {
+			buf.WriteExtraEntry(exKeys[exIdx], v)
+		}
+		exIdx += 1
+	}
+	buf.WriteByte(b'}')
+	buf
+}
+
+fun SerializeClaims(claims: Claims) -> String {
+	let buf = SerializeClaimsToBuf(claims)
+	match buf.heap {
+		.Some(h) => String.FromBytes(h.AsSlice())
+		.None => String.FromBytes(buf.stack.AsSlice()[0..buf.len])
+	}
+}

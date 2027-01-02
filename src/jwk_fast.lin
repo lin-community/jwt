@@ -1,0 +1,393 @@
+//! Zero-DOM fast-path ASCII RFC 7517 JWK Set parser with exact fallback to strict `std.json`.
+
+import tls
+
+fun FastMatchJwkField(raw: Slice[U8], start: I64, end: I64) -> I64 {
+	let n = end - start
+	if n == 1 {
+		let c = raw[start]
+		if c == b'x' {
+			return 5
+		}
+		if c == b'y' {
+			return 6
+		}
+		if c == b'n' {
+			return 7
+		}
+		if c == b'e' {
+			return 8
+		}
+		return -1
+	}
+	if n == 3 {
+		let c0 = raw[start]
+		let c1 = raw[start + 1]
+		let c2 = raw[start + 2]
+		if c0 == b'k' && c1 == b't' && c2 == b'y' {
+			return 0
+		}
+		if c0 == b'k' && c1 == b'i' && c2 == b'd' {
+			return 1
+		}
+		if c0 == b'a' && c1 == b'l' && c2 == b'g' {
+			return 2
+		}
+		if c0 == b'u' && c1 == b's' && c2 == b'e' {
+			return 3
+		}
+		if c0 == b'c' && c1 == b'r' && c2 == b'v' {
+			return 4
+		}
+		return -1
+	}
+	if n == 7 && raw[start] == b'k' && raw[start + 1] == b'e' && raw[start + 2] == b'y' &&
+			raw[start + 3] == b'_' && raw[start + 4] == b'o' && raw[start + 5] == b'p' &&
+			raw[start + 6] == b's' {
+		return 9
+	}
+	-1
+}
+
+fun ValidateRsaRawParams(nBytes: List[U8], eBytes: List[U8]) -> Bool {
+	if nBytes.Len() < 256 || nBytes.Len() > 1024 {
+		return false
+	}
+	if nBytes[0] == 0u8 || (nBytes[nBytes.Len() - 1] & 1u8) == 0u8 {
+		return false
+	}
+	if eBytes.Len() == 0 || eBytes.Len() > 8 || eBytes[0] == 0u8 {
+		return false
+	}
+	if (eBytes[eBytes.Len() - 1] & 1u8) == 0u8 {
+		return false
+	}
+	if eBytes.Len() == 1 && eBytes[0] < 3u8 {
+		return false
+	}
+	true
+}
+
+struct ParsedFastJwk {
+	jwk: Jwk
+	nextPos: I64
+}
+
+fun TryFastParseOneJwk(jsonStr: String, raw: Slice[U8], pos0: I64) -> ?ParsedFastJwk {
+	let n = raw.Len()
+	var pos = SkipJsonWs(raw, pos0)
+	if pos >= n || raw[pos] != b'{' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos >= n || raw[pos] == b'}' {
+		return .None
+	}
+
+	var seenMask: U32 = 0u32
+	var kty = ""
+	var kid = ""
+	var alg = ""
+	var keyUse = ""
+	var crv = ""
+	var xStart: I64 = -1
+	var xEnd: I64 = -1
+	var yStart: I64 = -1
+	var yEnd: I64 = -1
+	var nStart: I64 = -1
+	var nEnd: I64 = -1
+	var eStart: I64 = -1
+	var eEnd: I64 = -1
+
+	for true {
+		let kEnd = ScanSimpleAsciiJsonStr(raw, pos)
+		if kEnd < 0 {
+			return .None
+		}
+		let kind = FastMatchJwkField(raw, pos + 1, kEnd)
+		if kind < 0 {
+			return .None
+		}
+		let bit = 1u32 << (kind as U32)
+		if (seenMask & bit) != 0u32 {
+			return .None
+		}
+		seenMask |= bit
+
+		pos = SkipJsonWs(raw, kEnd + 1)
+		if pos >= n || raw[pos] != b':' {
+			return .None
+		}
+		pos = SkipJsonWs(raw, pos + 1)
+		if pos >= n {
+			return .None
+		}
+
+		if kind == 9 {
+			if raw[pos] != b'[' {
+				return .None
+			}
+			pos = SkipJsonWs(raw, pos + 1)
+			if pos >= n || raw[pos] == b']' {
+				return .None
+			}
+			var hasVerify = false
+			for true {
+				let itemEnd = ScanSimpleAsciiJsonStr(raw, pos)
+				if itemEnd < 0 {
+					return .None
+				}
+				let sStart = pos + 1
+				if itemEnd - sStart == 6 && raw[sStart] == b'v' && raw[sStart + 1] == b'e' &&
+						raw[sStart + 2] == b'r' && raw[sStart + 3] == b'i' &&
+						raw[sStart + 4] == b'f' && raw[sStart + 5] == b'y' {
+					hasVerify = true
+				}
+				pos = SkipJsonWs(raw, itemEnd + 1)
+				if pos >= n {
+					return .None
+				}
+				if raw[pos] == b',' {
+					pos = SkipJsonWs(raw, pos + 1)
+				} else if raw[pos] == b']' {
+					pos += 1
+					break
+				} else {
+					return .None
+				}
+			}
+			if !hasVerify {
+				return .None
+			}
+		} else {
+			let vEnd = ScanSimpleAsciiJsonStr(raw, pos)
+			if vEnd < 0 {
+				return .None
+			}
+			let vStart = pos + 1
+			if kind == 0 {
+				if vEnd == vStart {
+					return .None
+				}
+				kty = jsonStr.Slice(vStart, vEnd)
+			} else if kind == 1 {
+				kid = jsonStr.Slice(vStart, vEnd)
+				if !IsSafeJwkKid(kid) {
+					return .None
+				}
+			} else if kind == 2 {
+				if vEnd == vStart {
+					return .None
+				}
+				alg = jsonStr.Slice(vStart, vEnd)
+				match ParseJwsAlg(alg) {
+					.Ok(_) => {}
+					.Err(_) => return .None
+				}
+			} else if kind == 3 {
+				if vEnd - vStart != 3 || raw[vStart] != b's' || raw[vStart + 1] != b'i' || raw[vStart + 2] != b'g' {
+					return .None
+				}
+				keyUse = "sig"
+			} else if kind == 4 {
+				if vEnd == vStart {
+					return .None
+				}
+				crv = jsonStr.Slice(vStart, vEnd)
+			} else if kind == 5 {
+				if vEnd == vStart {
+					return .None
+				}
+				xStart = vStart
+				xEnd = vEnd
+			} else if kind == 6 {
+				if vEnd == vStart {
+					return .None
+				}
+				yStart = vStart
+				yEnd = vEnd
+			} else if kind == 7 {
+				if vEnd == vStart {
+					return .None
+				}
+				nStart = vStart
+				nEnd = vEnd
+			} else {
+				if vEnd == vStart {
+					return .None
+				}
+				eStart = vStart
+				eEnd = vEnd
+			}
+			pos = vEnd + 1
+		}
+
+		pos = SkipJsonWs(raw, pos)
+		if pos >= n {
+			return .None
+		}
+		if raw[pos] == b',' {
+			pos = SkipJsonWs(raw, pos + 1)
+		} else if raw[pos] == b'}' {
+			pos += 1
+			break
+		} else {
+			return .None
+		}
+	}
+
+	if (seenMask & 1u32) == 0u32 {
+		return .None
+	}
+	if kty == "OKP" {
+		if crv != "Ed25519" || xStart < 0 {
+			return .None
+		}
+		let x = match Base64UrlDecodeSliceStrict(raw[xStart..xEnd]) {
+			.Ok(b) => b
+			.Err(_) => return .None
+		}
+		if x.Len() != 32 {
+			return .None
+		}
+		return .Some(ParsedFastJwk{
+			jwk: Jwk{
+				kty: "OKP"
+				kid: kid
+				alg: alg
+				keyUse: keyUse
+				crv: "Ed25519"
+				key: .Ed25519Pub(x)
+			}
+			nextPos: pos
+		})
+	}
+	if kty == "EC" {
+		if crv != "P-256" || xStart < 0 || yStart < 0 {
+			return .None
+		}
+		let x = match Base64UrlDecodeSliceStrict(raw[xStart..xEnd]) {
+			.Ok(b) => b
+			.Err(_) => return .None
+		}
+		let y = match Base64UrlDecodeSliceStrict(raw[yStart..yEnd]) {
+			.Ok(b) => b
+			.Err(_) => return .None
+		}
+		if x.Len() != 32 || y.Len() != 32 {
+			return .None
+		}
+		let pubKey = List[U8].WithCapacity(65)
+		pubKey.Push(0x04u8)
+		pubKey.AppendSlice(x.AsSlice())
+		pubKey.AppendSlice(y.AsSlice())
+		return .Some(ParsedFastJwk{
+			jwk: Jwk{
+				kty: "EC"
+				kid: kid
+				alg: alg
+				keyUse: keyUse
+				crv: "P-256"
+				key: .EcdsaP256Pub(pubKey)
+			}
+			nextPos: pos
+		})
+	}
+	if kty == "RSA" {
+		if nStart < 0 || eStart < 0 {
+			return .None
+		}
+		let nBytes = match Base64UrlDecodeSliceStrict(raw[nStart..nEnd]) {
+			.Ok(b) => b
+			.Err(_) => return .None
+		}
+		let eBytes = match Base64UrlDecodeSliceStrict(raw[eStart..eEnd]) {
+			.Ok(b) => b
+			.Err(_) => return .None
+		}
+		if !ValidateRsaRawParams(nBytes, eBytes) {
+			return .None
+		}
+		return .Some(ParsedFastJwk{
+			jwk: Jwk{
+				kty: "RSA"
+				kid: kid
+				alg: alg
+				keyUse: keyUse
+				crv: ""
+				key: .RsaPub(tls.RsaPublicKey{ modulus: nBytes; exponent: eBytes })
+			}
+			nextPos: pos
+		})
+	}
+	.None
+}
+
+/// Zero-DOM fast path for valid ASCII RFC 7517 JWK Sets (`{"keys":[...]}`).
+/// Returns `.None` on any syntax/validation edge case so `ParseJwkSetWithLimits` falls back
+/// to strict `ParseJsonStrict` + `ParseJwkValue` with 100% identical error semantics.
+fun TryFastParseJwkSet(jsonStr: String, limits: JwsLimits) -> ?JwkSet {
+	let raw = jsonStr.Bytes()
+	let n = raw.Len()
+	var pos = SkipJsonWs(raw, 0)
+	if pos >= n || raw[pos] != b'{' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	let kEnd = ScanSimpleAsciiJsonStr(raw, pos)
+	if kEnd < 0 || kEnd - (pos + 1) != 4 {
+		return .None
+	}
+	let ks = pos + 1
+	if raw[ks] != b'k' || raw[ks + 1] != b'e' || raw[ks + 2] != b'y' || raw[ks + 3] != b's' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, kEnd + 1)
+	if pos >= n || raw[pos] != b':' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos >= n || raw[pos] != b'[' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos >= n {
+		return .None
+	}
+	let keys = List[Jwk].WithCapacity(16)
+	if raw[pos] == b']' {
+		pos += 1
+	} else {
+		for true {
+			if keys.Len() >= limits.maxJwksKeys {
+				return .None
+			}
+			let parsed = match TryFastParseOneJwk(jsonStr, raw, pos) {
+				.Some(pair) => pair
+				.None => return .None
+			}
+			keys.Push(parsed.jwk)
+			pos = SkipJsonWs(raw, parsed.nextPos)
+			if pos >= n {
+				return .None
+			}
+			if raw[pos] == b',' {
+				pos = SkipJsonWs(raw, pos + 1)
+			} else if raw[pos] == b']' {
+				pos += 1
+				break
+			} else {
+				return .None
+			}
+		}
+	}
+	pos = SkipJsonWs(raw, pos)
+	if pos >= n || raw[pos] != b'}' {
+		return .None
+	}
+	pos = SkipJsonWs(raw, pos + 1)
+	if pos != n {
+		return .None
+	}
+	.Some(JwkSet{ keys: keys })
+}

@@ -1,7 +1,5 @@
 import std.json
 
-import std.time
-
 def ClaimsBuilder {
 	/// Creates an empty `ClaimsBuilder`.
 	pub fun New() -> ClaimsBuilder {
@@ -25,7 +23,7 @@ def ClaimsBuilder {
 
 	/// Sets the `aud` claim list.
 	pub fun SetAud(var self, values: List[String]) {
-		let copied: List[String] = []
+		let copied = List[String].WithCapacity(values.Len())
 		for a in values {
 			copied.Push(a)
 		}
@@ -126,13 +124,11 @@ def VerifyOptions {
 	}
 
 	/// Creates `VerifyOptions` permitting only `alg`.
-
 	pub fun ForAlg(alg: Alg) -> VerifyOptions {
 		VerifyOptions{ allowedAlgs: [alg] }
 	}
 
 	/// Creates `VerifyOptions` permitting only `Alg.HS256`.
-
 	pub fun Hs256() -> VerifyOptions {
 		VerifyOptions{ allowedAlgs: [.HS256] }
 	}
